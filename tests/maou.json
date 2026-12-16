@@ -1,0 +1,17 @@
+[
+  {
+    "mix": "../local/maou_08_burning_heart.mp3",
+    "instrumental": "../local/maou_inst_08_burning_heart.mp3",
+    "output": "../local/maou_08_burning_heart.wav"
+  },
+  {
+    "mix": "../local/maou_14_shining_star.mp3",
+    "instrumental": "../local/maou_inst_14_shining_star.mp3",
+    "output": "../local/maou_14_shining_star.wav"
+  },
+  {
+    "mix": "../local/maou_19_12345.mp3",
+    "instrumental": "../local/maou_inst_19_12345.mp3",
+    "output": "../local/maou_19_12345.wav"
+  }
+]
