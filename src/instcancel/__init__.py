@@ -10,15 +10,18 @@ import tempfile
 import tomllib
 from importlib.metadata import version
 from pathlib import Path
+from contextlib import contextmanager
 
 
 def interactive():
     if not shutil.which("gum"):
-        raise ValueError("交互模式需要 Gum (brew install gum)，也可直接指定两个文件")
+        raise ValueError(
+            "交互模式需要 Gum (winget install charmbracelet.gum / brew install gum)，也可直接指定两个文件"
+        )
 
     def pick(*args):
         p = subprocess.run(
-            ["gum", *args], check=False, stdout=subprocess.PIPE, text=True
+            ["gum", *args], check=False, stdout=subprocess.PIPE, encoding="utf-8"
         )
         if p.returncode or not p.stdout.strip():
             raise KeyboardInterrupt
@@ -280,6 +283,23 @@ def jobs(opt):
     return result
 
 
+@contextmanager
+def staged(dest):
+    with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
+        path = Path(folder) / "output"
+        with path.open("w+b") as stream:
+            yield stream
+
+
+def publish(stream, dest):
+    stream.close()
+    # Windows rename fails if the target exists, including on exFAT.
+    if os.name == "nt":
+        os.rename(stream.name, dest)
+    else:
+        os.link(stream.name, dest)
+
+
 def process(opt, paths):
     import numpy as np
     from scipy.io.wavfile import write
@@ -395,7 +415,7 @@ def process(opt, paths):
                 a, b, rate, match, profile_strength=1.0 if variant else 0.0
             )
             baseline /= g
-        with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".wav") as tmp:
+        with staged(dest) as tmp:
             write(tmp, rate, out)
             tmp.flush()
             made_review = made_fit = False
@@ -410,13 +430,13 @@ def process(opt, paths):
                 if opt.save_fit:
                     path = opt.save_fit
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    with tempfile.NamedTemporaryFile(dir=path.parent) as saved:
+                    with staged(path) as saved:
                         saved.write(fit.encode(a, b, rate, match, settings(opt)))
                         saved.flush()
-                        os.link(saved.name, path)
+                        publish(saved, path)
                         made_fit = True
                         info["saved_fit"] = str(path)
-                os.link(tmp.name, dest)
+                publish(tmp, dest)
             except BaseException:
                 if made_fit:
                     opt.save_fit.unlink(missing_ok=True)
@@ -462,6 +482,8 @@ def emit(result, as_json):
 
 
 def main():
+    if sys.platform == "win32" and sys.stdout is not None:
+        sys.stdout.reconfigure(encoding="utf-8")
     args = sys.argv[1:]
     p = parser()
     try:
@@ -487,7 +509,13 @@ def main():
             raise ValueError("拟合修正强度范围为 0–1")
         if opt.multiband and not opt.profile_strength:
             raise ValueError("分频补偿需要 --profile-strength 大于 0")
-        results = [process(opt, pair) for pair in jobs(opt)]
+        pairs = jobs(opt)
+        for binary in ("ffmpeg", "ffprobe"):
+            if not shutil.which(binary):
+                raise FileNotFoundError(
+                    f"{binary} missing from PATH. Install FFmpeg / 请安装 FFmpeg 并加入 PATH"
+                )
+        results = [process(opt, pair) for pair in pairs]
         emit(results if opt.batch else results[0], opt.json)
         codes = {"ok": 0, "mismatch": 3, "error": 1}
         return max(codes[r["status"]] for r in results)

@@ -10,7 +10,7 @@ from scipy.fft import irfft, rfft
 from instcancel.engine import align, decode
 
 ROOT = Path(__file__).parent
-PAIRS = json.loads((ROOT / "maou.json").read_text())
+PAIRS = json.loads((ROOT / "maou.json").read_text(encoding="utf-8"))
 AVAILABLE = all(
     (ROOT / job[k]).is_file() for job in PAIRS for k in ("mix", "instrumental")
 )
@@ -43,7 +43,7 @@ class AudioTests(unittest.TestCase):
                         self.assertLess(np.percentile(error, 95), 0.15)
 
 
-TOMOZO = json.loads((ROOT / "tomozo.json").read_text())
+TOMOZO = json.loads((ROOT / "tomozo.json").read_text(encoding="utf-8"))
 
 
 @unittest.skipUnless(

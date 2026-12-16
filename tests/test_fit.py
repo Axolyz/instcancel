@@ -30,7 +30,7 @@ class FitTests(unittest.TestCase):
             ["instcancel", "mix.wav", "ref.wav", "-o", out, "--json", *args],
             cwd=self.root,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=False,
         )
         self.assertEqual(p.returncode, code, p.stdout + p.stderr)
@@ -47,7 +47,7 @@ class FitTests(unittest.TestCase):
         self.assertEqual(post["mode"], "aggressive")
         self.assertNotEqual(first, (self.root / "post.wav").read_bytes())
         f = self.root / "fit.json"
-        doc = json.loads(f.read_text())
+        doc = json.loads(f.read_text(encoding="utf-8"))
         doc["envelopes"]["broadband"] = [0.86] * len(doc["envelopes"]["broadband"])
         f.write_text(json.dumps(doc))
         self.invoke("changed.wav", "--load-fit", "fit.json")
@@ -101,7 +101,7 @@ class FitTests(unittest.TestCase):
         _, out = wavfile.read(self.root / "a.wav")
         _, mix = wavfile.read(self.root / "mix.wav")
         self.assertLess(np.std(out - (mix - ref)), 0.005)
-        doc = json.loads((self.root / "cal.json").read_text())
+        doc = json.loads((self.root / "cal.json").read_text(encoding="utf-8"))
         doc["profile"]["reference_gain"] = 10
         (self.root / "bad.json").write_text(json.dumps(doc))
         self.invoke("c.wav", "--load-fit", "bad.json", code=1)

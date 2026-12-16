@@ -5,10 +5,14 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       matrix:
+        os: [ubuntu-latest]
+        include:
+          - {os: windows-latest, python: "3.12"}
+          - {os: macos-latest, python: "3.12"}
         python: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -17,14 +21,42 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.19"
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - if: runner.os == 'macOS'
+        run: command -v ffmpeg || brew install ffmpeg
+      - if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: uv sync --locked --python ${{ matrix.python }}
       - run: uv run --no-sync ruff check src tests && uv run --no-sync ruff format --check src tests
       - run: uv run --no-sync python -m unittest discover -s tests -v
       - run: uv build
-      - name: Check installed wheel and review template
+      - if: runner.os != 'Windows'
+        name: Check installed wheel and review template
         run: |
           uv venv --python ${{ matrix.python }} .wheel-test
           uv pip install --python .wheel-test/bin/python dist/*.whl
           .wheel-test/bin/instcancel --version
           .wheel-test/bin/python -c "from importlib.resources import files; assert files('instcancel').joinpath('review.html').is_file()"
+
+      - name: Build and smoke test Windows executable
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          uv pip install pyinstaller
+          echo 'from instcancel import main; raise SystemExit(main())' > launcher.py
+          uv run --no-sync pyinstaller --onefile --name instcancel-windows-x86_64 --copy-metadata instcancel --collect-data instcancel launcher.py
+          exe=dist/instcancel-windows-x86_64.exe
+          "$exe" --version
+          ffmpeg -v error -f lavfi -i anoisesrc=d=4:r=44100 ref.wav
+          cp ref.wav "声 音.wav"
+          "$exe" "声 音.wav" ref.wav -o out.wav --review --save-fit out.json
+          "$exe" "声 音.wav" ref.wav -o replay.wav --load-fit out.json
+          cmp out.wav replay.wav
+          test -s out.review/index.html
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: windows-x64
+          path: dist/*.exe
+          if-no-files-found: error

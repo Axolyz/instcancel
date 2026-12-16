@@ -110,7 +110,7 @@ class RefinementTests(unittest.TestCase):
 
             def run():
                 return subprocess.run(
-                    cmd, cwd=root, check=False, capture_output=True, text=True
+                    cmd, cwd=root, check=False, capture_output=True, encoding="utf-8"
                 )
 
             result = run()
@@ -119,8 +119,10 @@ class RefinementTests(unittest.TestCase):
             self.assertTrue(info["multiband_used"])
             self.assertEqual(info["baseline"], "standard")
             folder = root / "out.review"
-            self.assertNotIn("__DATA__", (folder / "index.html").read_text())
-            report = json.loads((folder / "report.json").read_text())
+            self.assertNotIn(
+                "__DATA__", (folder / "index.html").read_text(encoding="utf-8")
+            )
+            report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(len(report["seconds"]), 7)
             self.assertEqual(len(report["clips"]), 1)
             self.assertTrue(np.isfinite(report["b"]["lead_sdr_db"]))
