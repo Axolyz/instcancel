@@ -1,8 +1,18 @@
 [project]
 name = "instcancel"
 version = "0.1.0"
+description = "Cancel a matching instrumental from a stereo mix with sub-sample alignment and adaptive filtering."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Axolyz" }]
+keywords = ["audio", "dsp", "instrumental", "vocal-isolation"]
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.26", "scipy>=1.13"]
+
+[project.urls]
+Repository = "https://github.com/Axolyz/instcancel"
+Issues = "https://github.com/Axolyz/instcancel/issues"
 
 [project.scripts]
 instcancel = "instcancel:main"

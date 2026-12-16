@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from importlib.metadata import version
 from pathlib import Path
 
 
@@ -84,59 +85,80 @@ class Parser(argparse.ArgumentParser):
 def parser():
     p = Parser(
         allow_abbrev=False,
-        description="已对轴的原唱与伴奏 → 自适应反相 WAV。无参数时启动 Gum。",
+        description="Cancel a matching instrumental from a mix. Run without arguments for Gum. / 已对轴的原唱与伴奏 → 自适应反相 WAV。无参数时启动 Gum。",
     )
-    p.add_argument("--config", type=Path, help="TOML 参数，命令行优先")
-    p.add_argument("--save-fit", type=Path, help="单曲保存拟合参数 JSON")
-    p.add_argument("--load-fit", type=Path, help="复用同一对音频的拟合 JSON")
+    p.add_argument(
+        "--version", action="version", version=f"InstCancel {version('instcancel')}"
+    )
+    p.add_argument(
+        "--config",
+        type=Path,
+        help="TOML defaults, overridden by CLI flags / TOML 参数，命令行优先",
+    )
+    p.add_argument(
+        "--save-fit", type=Path, help="Save fit JSON (one pair) / 单曲保存拟合参数 JSON"
+    )
+    p.add_argument(
+        "--load-fit",
+        type=Path,
+        help="Replay fit JSON on the same pair / 复用同一对音频的拟合 JSON",
+    )
     p.add_argument("mix", nargs="?")
     p.add_argument("instrumental", nargs="?")
-    p.add_argument("-o", "--output", help="输出 WAV，默认拒绝覆盖")
-    p.add_argument("--mode", choices=["standard", "aggressive"], default="standard")
+    p.add_argument("-o", "--output", help="New output WAV / 输出 WAV，默认拒绝覆盖")
+    p.add_argument(
+        "--mode",
+        choices=["standard", "aggressive"],
+        default="standard",
+        help="Conservative cancellation or extra suppression / 保守反相或加强抑制",
+    )
     p.add_argument(
         "--max-offset-ms",
         type=float,
         default=50,
-        help="允许的微移，0–1000 ms，默认 50 ms",
+        help="Offset limit in ms (0–1000, default 50) / 允许的微移，0–1000 ms，默认 50 ms",
     )
     p.add_argument(
         "--local-samples",
         type=int,
         default=4,
-        help="局部精对齐半径，1–20 个采样点，默认 4",
+        help="Local radius in samples (1–20, default 4) / 局部精对齐半径，1–20 个采样点，默认 4",
     )
     p.add_argument(
         "--anchor-correlation",
         type=float,
         default=0.8,
-        help="高相似窗口相关阈值，0.5–1，默认 0.8",
+        help="Anchor threshold (0.5–1, default 0.8) / 高相似窗口相关阈值，0.5–1，默认 0.8",
     )
     p.add_argument(
         "--profile-strength",
         type=float,
         default=1.0,
-        help="参考频响混合强度，0–1，默认 1。0 使用原局部算法",
+        help="Reference strength (0–1, default 1, zero for local only) / 参考频响混合强度，0–1，默认 1。0 使用原局部算法",
     )
     p.add_argument(
         "--side-guide",
         type=float,
         default=0.0,
-        help="实验性侧声道引导，适合联动压缩。强度 0–1，默认 0，依赖参考频响",
+        help="Side guidance for linked compression (0–1, default 0) / 实验性侧声道引导，适合联动压缩。强度 0–1，默认 0，依赖参考频响",
     )
     p.add_argument(
         "--multiscale",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="同时用短、中、长窗口估计局部匹配",
+        help="Combine short and long local windows / 同时用短、中、长窗口估计局部匹配",
     )
     p.add_argument(
         "--multiband",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="分频动态补偿，依赖参考频响",
+        help="Track band gains using the reference / 分频动态补偿，依赖参考频响",
     )
     p.add_argument(
-        "--refinement", type=float, default=0.0, help="受限拟合修正强度，0–1，默认 0"
+        "--refinement",
+        type=float,
+        default=0.0,
+        help="Bounded refinement (0–1, default 0) / 受限拟合修正强度，0–1，默认 0",
     )
     p.add_argument(
         "--second-pass",
@@ -148,16 +170,23 @@ def parser():
     p.add_argument(
         "--review",
         action="store_true",
-        help="另存同名 .review 目录，含诊断、频谱和 A/B 试听",
+        help="Write an offline A/B review folder / 另存同名 .review 目录，含诊断、频谱和 A/B 试听",
     )
     p.add_argument(
-        "--lead-reference", help="与混音严格同轴、同电平的目标人声，用于 --review"
+        "--lead-reference",
+        help="Time- and level-matched target vocal for --review / 与混音严格同轴、同电平的目标人声，用于 --review",
     )
-    p.add_argument("--analyze", action="store_true", help="只分析，不写 WAV")
     p.add_argument(
-        "--batch", type=Path, help="JSON 数组，每项包含 mix、instrumental、output"
+        "--analyze", action="store_true", help="Check alignment only / 只分析，不写 WAV"
     )
-    p.add_argument("--json", action="store_true", help="标准输出只写 JSON")
+    p.add_argument(
+        "--batch",
+        type=Path,
+        help="JSON array of jobs / JSON 数组，每项包含 mix、instrumental、output",
+    )
+    p.add_argument(
+        "--json", action="store_true", help="Emit JSON on stdout / 标准输出只写 JSON"
+    )
     return p
 
 
@@ -419,6 +448,8 @@ def emit(result, as_json):
                         print("拟合参数", r["saved_fit"])
                     if "review" in r:
                         print(f"诊断与试听 {r['review']}")
+                    if r["reference_gain"] != 1:
+                        print(f"伴奏基础增益 ×{r['reference_gain']:.4f}")
                     if r["profile_strength"] and not r["profile_used"]:
                         print("高相似片段不足或频响不稳定，已用局部估计")
                     if r["side_guide"]:

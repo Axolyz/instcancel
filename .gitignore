@@ -2,3 +2,13 @@
 __pycache__/
 .ruff_cache/
 local/
+dist/
+build/
+*.egg-info/
+*.review/
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.fit.json
+.DS_Store

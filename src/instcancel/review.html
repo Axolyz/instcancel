@@ -51,7 +51,7 @@ th,td{padding:7px 3px;border-bottom:1px solid #2a3746}th{font-weight:500;color:v
 const d=__DATA__, spec=__IMAGES__, cfg=d.settings, $=id=>document.getElementById(id);
 const fmt=x=>x==null?'—':x.toFixed(2), clock=x=>Math.floor(x/60)+':'+String(Math.floor(x%60)).padStart(2,'0');
 $('name').textContent=cfg.mix.split('/').pop();
-const options=[cfg.mode,'参考 '+cfg.profile_strength,cfg.multiscale&&'多时间尺度',cfg.multiband&&(cfg.multiband_used?'分频补偿':'分频补偿未生效'),cfg.refinement&&'拟合修正 '+cfg.refinement,cfg.side_guide&&'侧声道引导 '+cfg.side_guide].filter(Boolean).join(' · ');
+const options=[cfg.mode,cfg.reference_gain!==1&&'基础增益 ×'+cfg.reference_gain.toFixed(3),'参考 '+cfg.profile_strength,cfg.multiscale&&'多时间尺度',cfg.multiband&&(cfg.multiband_used?'分频补偿':'分频补偿未生效'),cfg.refinement&&'拟合修正 '+cfg.refinement,cfg.side_guide&&'侧声道引导 '+cfg.side_guide].filter(Boolean).join(' · ');
 $('config').textContent=clock(d.duration)+'　/　'+cfg.sample_rate+' Hz　/　对齐覆盖 '+(cfg.coverage*100).toFixed(1)+'%　/　'+options;
 $('legend').textContent='A · '+(cfg.baseline=='standard'?'标准模式':'仅局部估计')+'　　B · '+options;
 const player=$('player');
