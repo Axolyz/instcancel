@@ -25,3 +25,6 @@ build-backend = "uv_build"
 dev = [
     "ruff>=0.17.7",
 ]
+
+[tool.uv.build-backend]
+source-include = ["README.zh-CN.md", "experiment.toml", "tests/*.py", "tests/*.json", "uv.lock"]
