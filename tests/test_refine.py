@@ -10,8 +10,8 @@ from scipy.io import wavfile
 
 from instcancel import interactive
 from instcancel.engine import align, cancel
-from instcancel.refine import second_pass
 from instcancel.review import measure
+from instcancel.transfer import refine_fit
 
 
 class RefinementTests(unittest.TestCase):
@@ -47,20 +47,23 @@ class RefinementTests(unittest.TestCase):
         base, enhanced = self.errors(x + self.lead, multiband=True)
         self.assertLess(enhanced, base)
 
-    def test_second_pass_bound_and_veto(self):
+    def test_fit_update_bound_and_veto(self):
         y = np.ones((90, 2, 40), "F")
         coh = np.ones_like(y.real)
         for v in (0.03, 0.12, 0.75):
-            z = second_pass(y * v, y, coh, 1)
+            h = refine_fit(np.zeros_like(y), y * v, y, coh, 1)
+            z = y * v - h * y
             self.assertTrue(np.allclose(z[:11], v))
             self.assertTrue(np.allclose(z[-11:], v))
             self.assertGreater(float(z.real.min()), v - min(v / 2, 0.12) - 1e-6)
             self.assertLess(float(z.real.min()), v)
         residual = y * 0.2
         residual[:45] *= -1
-        after = second_pass(residual.copy(), y, coh, 1)
+        after = residual - y * refine_fit(np.zeros_like(y), residual, y, coh, 1)
         np.testing.assert_array_equal(after[44:46], residual[44:46])
-        np.testing.assert_array_equal(second_pass(residual.copy(), y, coh, 0), residual)
+        np.testing.assert_array_equal(
+            refine_fit(np.zeros_like(y), residual, y, coh, 0), np.zeros_like(y)
+        )
 
     def test_report_detects_leak_and_lead_damage(self):
         m = align(self.ref, self.ref, self.rate)
@@ -134,7 +137,7 @@ class RefinementTests(unittest.TestCase):
             "b.wav",
             "custom",
             "50",
-            "review\nmultiband\nsecond-pass",
+            "review\nmultiband\nrefinement",
             "out.wav",
         ]
         with (
@@ -150,7 +153,7 @@ class RefinementTests(unittest.TestCase):
         self.assertIn("--review", args)
         self.assertIn("--multiband", args)
         self.assertNotIn("--multiscale", args)
-        self.assertEqual(args[args.index("--second-pass") + 1], "1")
+        self.assertEqual(args[args.index("--refinement") + 1], "1")
 
     def test_invalid_combinations(self):
         for flags in [

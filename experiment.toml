@@ -1,0 +1,10 @@
+# Optional settings for comparing against the conservative default.
+max_offset_ms = 50
+local_samples = 4
+anchor_correlation = 0.8
+profile_strength = 1.0
+multiscale = true
+multiband = true
+side_guide = 0.0
+refinement = 1.0
+mode = "standard"

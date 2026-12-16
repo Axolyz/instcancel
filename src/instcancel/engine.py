@@ -8,9 +8,9 @@ import numpy as np
 from scipy import signal as sig
 from scipy.fft import irfft, rfft
 from scipy.ndimage import median_filter
-from scipy.ndimage import uniform_filter as uf
 
-from . import refine
+from . import transfer
+from .enhance import suppress
 
 
 class Mismatch(ValueError):
@@ -243,165 +243,6 @@ def ms(x):
     return np.stack([x.mean(1), (x[:, 1] - x[:, 0]) * 0.5], 1)
 
 
-def learn_response(spectra, anchors, rate, hop):
-    """Estimate a complex M/S transfer curve from up to 48 similar seconds."""
-    if len(anchors) < 3:
-        return None
-    chosen = np.linspace(0, len(anchors) - 1, min(len(anchors), 48), dtype=int)
-    estimates = []
-    similarity = []
-    for i in chosen:
-        center = anchors[i]
-        frames = np.rint((center + np.linspace(-0.43, 0.43, 11)) * rate / hop).astype(
-            int
-        )
-        x, y = spectra(frames)
-
-        def band(z):
-            return uf(z.mean(axis=0), (1, 21))
-
-        p = band(abs(y) ** 2)
-        q = band(abs(x) ** 2)
-        cross = band(x * y.conj())
-        similarity.append(float(cross.real.sum() / np.sqrt(p.sum() * q.sum() + 1e-12)))
-        h = cross / (p + 1e-8)
-        valid = (
-            (abs(cross) ** 2 > 0.72 * p * q)
-            & (p > 1e-5 * p.max() + 1e-7)
-            & (abs(h) < 2)
-            & (abs(h) > 0.25)
-        )
-        estimates.append(np.where(valid, h, 0))
-    stack = np.array(estimates)
-    # Prefer the cleanest windows if several are available. When even the
-    # strongest examples are contaminated, reduce the influence of the curve.
-    similarity = np.asarray(similarity)
-    clean = similarity >= 0.95
-    if clean.sum() >= 6:
-        stack = stack[clean]
-    reliability = float(np.clip((np.sort(similarity)[-3] - 0.80) / 0.16, 0, 1))
-    # Median only over coherent estimates. Require repeated support and
-    # agreement before allowing the learned filter to affect a band.
-    mask = stack == 0
-
-    def median(v):
-        return np.ma.median(np.ma.array(v, mask=mask), axis=0).filled(0)
-
-    curve = median(stack.real) + 1j * median(stack.imag)
-    scatter = median(abs(stack - curve)) / (abs(curve) + 1e-6)
-    support = (~mask).sum(0)
-    trust = (
-        np.clip((0.25 - scatter) / 0.2, 0, 1)
-        * np.minimum(1, support / (0.45 * len(stack)))
-        * (support >= 3)
-    )
-    trust *= reliability
-    if not np.any(trust):
-        return None
-    return curve.astype("F"), trust.astype("f"), len(stack)
-
-
-def blend_response(h, prior, coh, p, pp, mix_power, profile, strength):
-    curve, trust, _ = profile
-    # Follow broadband gain changes using only well-matched bins. Weight by
-    # amplitude, with a robust second pass so one loud instrument cannot dominate.
-    weights = np.sqrt(p) * trust * np.clip((coh - 0.6) / 0.3, 0, 1)
-
-    def fit(w):
-        dot = (prior * curve.conj()).real
-        return ((w * dot).sum((1, 2)) + 0.01) / (
-            (w * abs(curve) ** 2).sum((1, 2)) + 0.01
-        )
-
-    gain = fit(weights).clip(0.5, 1.5)
-    err = abs(prior - curve * gain[:, None, None])
-    gain = uf(fit(weights / (1 + 25 * err**2)).clip(0.5, 1.5), 7)
-    target = curve * gain[:, None, None]
-    # Local high-coherence estimates take priority. Avoid importing the
-    # reference into stretches with no evidence of a shared backing track.
-    agreement = (weights / (1 + 25 * abs(prior - target) ** 2)).sum((1, 2))
-    gate = np.clip(agreement / (np.sqrt(p).sum((1, 2)) + 1e-7) * 4, 0, 1)
-    # Reject a proposed backing track louder than the local mix, especially
-    # if an instrument is missing in this version.
-    level = np.clip(mix_power / (pp * abs(target) ** 2 + 1e-8), 0, 1)
-    blend = (
-        strength
-        * trust
-        * level
-        * gate[:, None, None]
-        * np.clip((0.985 - coh) / 0.55, 0, 1)
-    )
-    return h + blend * (target - h)
-
-
-def guide_mid(h, x, y, profile, strength):
-    """Use short-term Side attenuation only where Mid supports linked gain."""
-    curve, trust, _ = profile
-    ref = y * curve
-    power = abs(ref) ** 2
-    # Robust projection over trusted Side bins. Check the fit before discarding
-    # outliers so a panned singer or changing stereo image can veto the frame.
-    side = power[:, 1]
-    total = (abs(y) ** 2).sum((1, 2))
-    weights = trust[1] * side
-    energy = weights.sum(1)
-    ratio = (x[:, 1] * ref[:, 1].conj()).real / (side + 1e-8)
-    initial = (weights * ratio).sum(1) / (energy + 1e-8)
-    difference = x[:, 1] - initial[:, None] * ref[:, 1]
-    residual = abs(difference) ** 2
-    err = (trust[1] * residual).sum(1) / (energy + 1e-8)
-    robust = weights / (1 + 16 * residual / (side + 1e-8))
-    gain = (robust * ratio).sum(1) / (robust.sum(1) + 1e-8)
-    gate = np.clip((energy / (total + 1e-8) - 0.005) / 0.035, 0, 1)
-    gate *= np.clip((0.08 - err) / 0.06, 0, 1)
-    gate *= np.clip((0.99 - gain) / 0.07, 0, 1) * np.clip((gain - 0.4) / 0.1, 0, 1)
-
-    # Independent left/right gains leak Mid into Side. Project the Side
-    # residual onto the part of Mid not already explained by Side.
-    common = trust[0] * trust[1]
-    shared = (ref[:, 0] * ref[:, 1].conj()).real
-    slope = (common * shared).sum(1) / ((common * side).sum(1) + 1e-8)
-    independent = ref[:, 0] - slope[:, None] * ref[:, 1]
-    leakage = abs((common * (difference * independent.conj()).real).sum(1)) / (
-        (common * abs(independent) ** 2).sum(1) + 1e-8
-    )
-    gate *= np.clip((0.55 * (1 - gain) - leakage) / (0.3 * abs(1 - gain) + 0.005), 0, 1)
-
-    # Verify the same attenuation in independently coherent Mid bins.
-    def smooth(z):
-        return uf(z, (3, 11))
-
-    mid = smooth(power[:, 0]).clip(0) + 1e-8
-    cross = smooth((x[:, 0] * ref[:, 0].conj()).real)
-    observed = smooth(abs(x[:, 0]) ** 2).clip(0)
-    corr = cross / np.sqrt(mid * (observed + 1e-8))
-    w = trust[0] * np.sqrt(mid) * np.clip((corr - 0.82) / 0.15, 0, 1)
-    support = w.sum(1)
-    mid_gain = (w * (cross / mid)).sum(1) / (support + 1e-8)
-    gate *= np.clip((support / (np.sqrt(mid).sum(1) + 1e-8) - 0.03) / 0.12, 0, 1)
-    gate *= np.clip((0.16 - abs(mid_gain - gain)) / 0.10, 0, 1)
-    # A stereo-width change alone is not linked compression. Require
-    # corroboration across several adjacent frames, not just this FFT.
-    evidence = gate * support
-    mass = uf(evidence, 13).clip(0)
-
-    def pool(values):
-        return uf(evidence * values, 13) / (mass + 1e-6)
-
-    attenuation = pool(1 - gain).clip(0, 1)
-    disagreement = pool(abs(mid_gain - gain))
-    gate *= np.clip(
-        (0.65 * attenuation - disagreement) / (0.4 * attenuation + 0.01), 0, 1
-    )
-    gate *= strength
-    # Never extrapolate an unverified gain through a gap.
-    target = curve[0] * gain[:, None]
-    level = np.clip(observed / (mid * gain[:, None] ** 2 + 1e-8), 0, 1)
-    blend = gate[:, None] * trust[0] * level
-    h[:, 0] += blend * (target - h[:, 0])
-    return gate
-
-
 def cancel(
     a,
     b,
@@ -416,17 +257,11 @@ def cancel(
     multiband=False,
     second_pass=0.0,
     diagnostics=None,
+    fit=None,
 ):
-    if not 0 <= profile_strength <= 1:
-        raise ValueError("频响参考强度范围为 0–1")
-    if not 0 <= side_guide <= 1:
-        raise ValueError("侧声道引导强度范围为 0–1")
-    if side_guide and not profile_strength:
-        raise ValueError("侧声道引导需要 --profile-strength 大于 0")
-    if not 0 <= second_pass <= 1:
-        raise ValueError("二次抵消强度范围为 0–1")
-    if multiband and not profile_strength:
-        raise ValueError("分频补偿需要 --profile-strength 大于 0")
+    options = transfer.Options(
+        profile_strength, multiscale, multiband, side_guide, second_pass
+    )
     guided = 0
     off = match.offset
     ts, ds = match.times, match.delays
@@ -434,8 +269,8 @@ def cancel(
     m, n = max(0, -off), max(0, off)
     count = min(len(a) - m, len(b) - n)
     z[m : m + count] = b[n : n + count] * match.polarity
-    N = 4096
-    hop = 512
+    N = transfer.FFT_SIZE
+    hop = transfer.HOP
     w = sig.windows.hann(N, sym=False).astype("f")
 
     def frames(x):
@@ -459,65 +294,47 @@ def cancel(
 
         return x, y
 
-    profile = (
-        learn_response(spectra, match.anchors, F, hop) if profile_strength else None
-    )
+    if fit is not None and fit.replay:
+        profile = fit.profile
+    else:
+        profile = (
+            transfer.learn_response(spectra, match.anchors, F, hop)
+            if profile_strength
+            else None
+        )
+        if fit is not None:
+            fit.profile = profile
     if diagnostics is not None:
         diagnostics.update(
             multiscale=multiscale,
             multiband=multiband,
             multiband_used=multiband and profile is not None,
-            second_pass=second_pass,
+            refinement=options.refinement,
+            second_pass=options.refinement,
             profile_strength=profile_strength,
             profile_used=profile is not None,
             profile_windows=profile[2] if profile is not None else 0,
         )
-    o = np.zeros((len(a) + 6144, 2), "f")
+    o = np.zeros((len(a) + N + N // 2, 2), "f")
     # Extra context for the nested smoothers, held-out pass and suppression.
-    margin = 40 if second_pass else 24
+    margin = 40 if options.refinement else 24
     for l in range(0, len(A), 256):
         ix = slice(max(0, l - margin), l + 256 + margin)
         j = l - ix.start
         sub = slice(j, j + 256)
         x, y = spectra(ix)
 
-        def smooth(q):
-            return uf(q, (19, 1, 15))
+        def curves(key, values, start=ix.start, region=sub):
+            if fit is None:
+                return values
+            return fit.curve(key, values, start, region, len(A))
 
-        p = abs(y) ** 2
-        q = abs(x) ** 2
-        cross = smooth(x * y.conj())
-        pp = smooth(p) + 1e-8
-        mix_power = smooth(q) + 1e-8
-        coh = abs(cross) / np.sqrt(pp * mix_power)
-        prior = cross / pp
-        wt = 1 / (p + 4 * abs(x - prior * y) ** 2 + 0.0002)
-        robust = smooth(wt * x * y.conj()) / (smooth(wt * p) + 1e-8)
-        h = 0.28 * prior + 0.72 * robust
-        h *= np.minimum(1, 1.13 / (abs(h) + 1e-8)) * np.clip((coh - 0.1) / 0.32, 0, 1)
-        if multiscale:
-            h = refine.multiscale(h, x, y, coh)
-        if profile is not None:
-            h = blend_response(
-                h, prior, coh, p, pp, mix_power, profile, profile_strength
-            )
-            if multiband:
-                h = refine.multiband(h, x, y, profile, F, profile_strength)
-            if side_guide:
-                gate = guide_mid(h, x, y, profile, side_guide * profile_strength)
-                guided += int(np.count_nonzero(gate[sub]))
+        h, gate = transfer.estimate(x, y, profile, F, options, curves)
+        if gate is not None:
+            guided += int(np.count_nonzero(gate[sub]))
         residual = x - y * h
-        if second_pass:
-            residual = refine.second_pass(residual, y, coh, second_pass)
         if aggressive:
-            en = uf(abs(residual) ** 2, (3, 1, 3)).clip(0)
-            noise = uf(p, (3, 1, 3)).clip(0) * 0.065
-            noise[:, 0] += en[:, 1]
-            gain = (
-                0.10 + 0.90 * uf(en / (en + noise + 1e-9), (3, 1, 3)).clip(0, 1) ** 1.2
-            )
-            gain[:, 1] *= 0.42
-            residual *= gain
+            residual = suppress(residual, abs(y) ** 2)
         if progress:
             progress(min(1, (l + 256) / len(A)))
         v = irfft(residual[sub]) * w / 3

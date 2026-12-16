@@ -31,13 +31,32 @@ instcancel --batch pairs.json --json > report.json
 ]
 ```
 
+## 拟合与复用
+
+```sh
+instcancel mix.wav inst.wav --config experiment.toml --save-fit fitted.json -o trial.wav
+instcancel mix.wav inst.wav --load-fit fitted.json -o repeat.wav
+instcancel mix.wav inst.wav --load-fit fitted.json --mode aggressive -o enhanced.wav
+```
+
+- [experiment.toml](experiment.toml) 是多时间尺度、分频和受限修正全开的对照配置。日常默认值保持不变。TOML 只接受示例中的顶层键，可只写需要修改的项。命令行优先，可用 `--no-multiscale`、`--no-multiband` 关闭配置项。配置可用于批次。
+- 单曲导出可用 `--save-fit` 另存 `instcancel.fit/1` JSON。已有文件拒绝覆盖。文件包含设置、采样率、解码后两轨的 SHA-256、全局与局部对齐、M/S 复频响与可信度、动态增益。音频另存。无可用参考时 profile 为空，不产生增益曲线。
+- `--load-fit` 对相同解码内容复用对齐、参考频响和增益曲线。可单独切换后处理或追加 `--review`，其余设置随拟合文件载入。改换歌曲或重编码后建议重新拟合。局部复系数、置信度和侧声道约束根据两轨重新计算，避免存储全曲每个时频点的复矩阵。
+- 调参时复制 JSON 再编辑。`envelopes.broadband` 是每帧全频线性增益，`band_ratio` 仅在启用分频并建立参考时出现。第 i 帧中心时间为 i × 512 / 采样率秒。每行按低到高排列各频段相对全频的倍率。绝对增益为两者之积，须在 0.45–1.4 内。改动应平滑过渡。拟合描述两份音频之间的等效关系，无法唯一还原原始母带链。
+
+## 统一传递模型
+
+[对齐与渲染](src/instcancel/engine.py) 把对齐后的原唱 X 和伴奏 Y 交给 [系数估计](src/instcancel/transfer.py)。每个时频点与声道只有一个最终复系数 H。局部复估计、全频、分频和侧声道观测共享总和为 1 的非负权重。先固定全频增益 G，再表示分频偏差，避免增益尺度在两个参数间任意转移。侧声道观测仅约束 Mid。缺失证据的权重留给局部估计，参考频响接近零时仍可使用局部系数。
+
+若开启受限修正，估计器用暂定系数的残差求 ΔH，再把修正合并到 H。渲染器只应用一次 `X − Y × H`。[aggressive](src/instcancel/enhance.py) 在相消后的频谱上单独处理。旧 `--second-pass` 仍可作为 `--refinement` 的兼容别名，JSON 保留旧字段。
+
 ## 诊断与试听
 
 `--review` 在 WAV 旁新建同名的 `.review/` 目录。已有输出或诊断目录时会拒绝覆盖。Gum 选 custom，按空格勾选 review 和需要的算法，回车确认。也能在批处理时加 `--review`。仅对齐的 `--analyze` 没有分离结果，不能生成诊断包。
 
 ```sh
 instcancel mix.wav inst.wav --multiband --review -o bands.wav
-instcancel mix.wav inst.wav --multiscale --multiband --second-pass 0.5 --review -o trial.wav
+instcancel mix.wav inst.wav --multiscale --multiband --refinement 0.5 --review -o trial.wav
 instcancel mix.wav inst.wav --review --lead-reference lead.wav -o measured.wav --json
 ```
 
@@ -51,15 +70,17 @@ instcancel mix.wav inst.wav --review --lead-reference lead.wav -o measured.wav -
 
 ## 三项可选修正
 
-全部默认关闭，可单独使用或叠加。使用者决定启用哪些步骤。Gum 的 custom 对二次抵消和侧声道引导使用强度 1，其他强度用命令行指定。
+全部默认关闭，可单独使用或叠加。使用者决定启用哪些步骤。Gum 的 custom 对拟合修正和侧声道引导使用强度 1，其他强度用命令行指定。
 
 | 选项 | 适合试用的情况 | 方法与限制 |
 |---|---|---|
 | `--multiscale` | 瞬态或快速响度起伏造成局部漏音 | 在 19 帧局部估计的基础上增加 5 帧、39 帧。44.1 kHz 下按帧步长约为 58、221、453 ms，共用 4096 点分析窗。相干性高才增加短窗或长窗权重，不能逆转毫秒级削波。 |
 | `--multiband` | 副歌低、中、高频的衰减不同 | 基于参考频响，按约 130、350、900、2300、6000、12000 Hz 分界，可靠频点共同估算动态增益，限制为 0.45–1.4，按时间平滑并在频段中心间插值。局部复增益已有更低误差时减少替换。需要正的 `--profile-strength`，没有可靠参考时跳过，查 `multiband_used`。 |
-| `--second-pass 0.5` | 第一次反相仍有稳定、可重复的相关残留 | 强度 0–1。先算第一遍时频残差，再从前后各相隔 11 帧的独立 7 帧窗口估计残留，要求相位和当前帧支持相减。最多修正参考幅度的 12% 和预测方向残留的 50%，只做一次。曲首尾缺少双侧依据时跳过。不建议仅为降低电平而开启。 |
+| `--refinement 0.5` | 初始拟合仍有稳定、可重复的相关残留 | 强度 0–1。先算暂定系数的时频残差，再从前后各相隔 11 帧的独立 7 帧窗口估计残留，要求相位和当前帧支持相减。最多修正参考幅度的 12% 和预测方向残留的 50%，只做一次。曲首尾缺少双侧依据时跳过。不建议仅为降低电平而开启。 |
 
-顺序为局部估计 → 多时间尺度 → 参考频响 → 分频补偿 → 侧声道引导 → 首次抵消 → 受限二次抵消 → 可选 aggressive 抑制。各项仅在开启且有足够证据时参与。三项新增算法的受控测试运行 `uv run python tests/benchmark_refine.py`，需要下方友蔵素材。比较三对分轨在 5 Hz 快速增益调制、中频独立衰减、参考不足（伴奏增益升至 1.26）与恒定增益条件下的已知人声重建误差，输出逐项 JSON Lines。
+受控测试运行 `uv run python tests/benchmark_refine.py`，需要下方友蔵素材。比较三对分轨在 5 Hz 快速增益调制、中频独立衰减、参考不足（伴奏增益升至 1.26）与恒定增益条件下的已知人声重建误差，输出逐项 JSON Lines。
+
+与 Git 基线 `445a177` 比较，12 组受控混音 × 5 种设置的 SDR（3 位小数）和人声投影（5 位小数）一致。《ぷりんアラモード》和《12345》默认输出逐采样一致，实验配置最大绝对采样差分别约 2.38×10⁻⁷ 与 1.79×10⁻⁷。两首实验版载入拟合文件重渲染均逐采样一致。目标是保持已有结果，以上数据不代表分离质量提升。
 
 ## 读诊断
 

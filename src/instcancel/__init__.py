@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 
@@ -48,7 +49,7 @@ def interactive():
             "review · 诊断与 A/B 试听",
             "multiscale · 多时间尺度",
             "multiband · 分频动态补偿",
-            "second-pass · 受限二次抵消",
+            "refinement · 受限拟合修正",
             "side-guide · 侧声道引导",
             "aggressive · 加强抑制",
         )
@@ -59,7 +60,7 @@ def interactive():
                 mode = key
             else:
                 args.append("--" + key)
-                if key in ("second-pass", "side-guide"):
+                if key in ("refinement", "side-guide"):
                     args.append("1")
     dest = pick(
         "input",
@@ -85,6 +86,9 @@ def parser():
         allow_abbrev=False,
         description="已对轴的原唱与伴奏 → 自适应反相 WAV。无参数时启动 Gum。",
     )
+    p.add_argument("--config", type=Path, help="TOML 参数，命令行优先")
+    p.add_argument("--save-fit", type=Path, help="单曲保存拟合参数 JSON")
+    p.add_argument("--load-fit", type=Path, help="复用同一对音频的拟合 JSON")
     p.add_argument("mix", nargs="?")
     p.add_argument("instrumental", nargs="?")
     p.add_argument("-o", "--output", help="输出 WAV，默认拒绝覆盖")
@@ -120,13 +124,26 @@ def parser():
         help="实验性侧声道引导，适合联动压缩。强度 0–1，默认 0，依赖参考频响",
     )
     p.add_argument(
-        "--multiscale", action="store_true", help="同时用短、中、长窗口估计局部匹配"
+        "--multiscale",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="同时用短、中、长窗口估计局部匹配",
     )
     p.add_argument(
-        "--multiband", action="store_true", help="分频动态补偿，依赖参考频响"
+        "--multiband",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="分频动态补偿，依赖参考频响",
     )
     p.add_argument(
-        "--second-pass", type=float, default=0.0, help="残留二次抵消强度，0–1，默认 0"
+        "--refinement", type=float, default=0.0, help="受限拟合修正强度，0–1，默认 0"
+    )
+    p.add_argument(
+        "--second-pass",
+        dest="refinement",
+        type=float,
+        help=argparse.SUPPRESS,
+        default=argparse.SUPPRESS,
     )
     p.add_argument(
         "--review",
@@ -142,6 +159,55 @@ def parser():
     )
     p.add_argument("--json", action="store_true", help="标准输出只写 JSON")
     return p
+
+
+PARAM_TYPES = {
+    "mode": str,
+    "max_offset_ms": float,
+    "local_samples": int,
+    "anchor_correlation": float,
+    "multiband": bool,
+    "multiscale": bool,
+    "refinement": float,
+    "side_guide": float,
+    "profile_strength": float,
+}
+
+
+def settings(opt):
+    return {key: getattr(opt, key) for key in PARAM_TYPES}
+
+
+def parse(p, args):
+    opt = p.parse_args(args)
+    opt.snapshot = None
+    if (opt.load_fit or opt.save_fit) and (opt.batch or opt.analyze):
+        raise ValueError("保存和复用拟合参数需要单曲 WAV 输出")
+    if opt.load_fit and (opt.config or opt.save_fit):
+        raise ValueError("--load-fit 已包含设置，请勿同时指定 --config 或 --save-fit")
+    if opt.config or opt.load_fit:
+        if opt.load_fit:
+            from .fit import read_settings
+
+            opt.snapshot = json.loads(opt.load_fit.read_text(encoding="utf8"))
+            values = read_settings(opt.snapshot)
+            if set(values) != set(PARAM_TYPES):
+                raise ValueError("拟合文件设置不完整或版本不兼容")
+        else:
+            values = tomllib.loads(opt.config.read_text(encoding="utf8"))
+        for key, v in values.items():
+            ty = PARAM_TYPES.get(key)
+            if ty is None or not (type(v) is ty or (ty is float and type(v) is int)):
+                raise ValueError(f"未知参数或类型错误 {key}")
+            if key == "mode" and v not in ("standard", "aggressive"):
+                raise ValueError("mode 仅支持 standard 或 aggressive")
+        p.set_defaults(**values)
+        opt = p.parse_args(args, namespace=argparse.Namespace(snapshot=opt.snapshot))
+        if opt.load_fit and any(
+            getattr(opt, key) != value for key, value in values.items() if key != "mode"
+        ):
+            raise ValueError("命令行参数与已保存的拟合设置冲突")
+    return opt
 
 
 def jobs(opt):
@@ -190,6 +256,7 @@ def process(opt, paths):
     from scipy.io.wavfile import write
 
     from .engine import Mismatch, align, cancel, decode
+    from .fit import Fit
 
     mix, inst = paths[:2]
     info = {"mix": str(mix), "instrumental": str(inst)}
@@ -198,6 +265,11 @@ def process(opt, paths):
             raise ValueError("原唱和伴奏是同一文件")
         if not opt.analyze:
             dest = paths[2]
+            if opt.save_fit:
+                if opt.save_fit.suffix.lower() != ".json":
+                    raise ValueError("--save-fit 需要 .json 路径")
+                if os.path.lexists(opt.save_fit):
+                    raise FileExistsError(f"拟合文件已存在 {opt.save_fit}")
             if dest.suffix.lower() != ".wav":
                 raise ValueError("输出必须为 WAV")
             if os.path.lexists(dest):
@@ -213,9 +285,14 @@ def process(opt, paths):
                 raise ValueError("参考人声必须非静音且与混音等长")
             info["lead_reference"] = str(paths[3])
         b, _ = decode(inst, rate)
-        match = align(
-            a, b, rate, opt.max_offset_ms, opt.local_samples, opt.anchor_correlation
-        )
+        if opt.load_fit:
+            fit, match = Fit.load(opt.snapshot, a, b, rate)
+            info["loaded_fit"] = str(opt.load_fit)
+        else:
+            fit = Fit() if opt.save_fit else None
+            match = align(
+                a, b, rate, opt.max_offset_ms, opt.local_samples, opt.anchor_correlation
+            )
         info.update(
             status="ok",
             sample_rate=rate,
@@ -254,7 +331,8 @@ def process(opt, paths):
             side_guide=opt.side_guide,
             multiscale=opt.multiscale,
             multiband=opt.multiband,
-            second_pass=opt.second_pass,
+            second_pass=opt.refinement,
+            fit=fit,
             diagnostics=info,
         )
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -279,7 +357,7 @@ def process(opt, paths):
                 opt.multiscale
                 or opt.multiband
                 or opt.side_guide
-                or opt.second_pass
+                or opt.refinement
                 or opt.profile_strength != 1
                 or opt.mode != "standard"
             )
@@ -291,19 +369,31 @@ def process(opt, paths):
         with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".wav") as tmp:
             write(tmp, rate, out)
             tmp.flush()
-            if opt.review:
-                folder.mkdir()
-                try:
+            made_review = made_fit = False
+            try:
+                if opt.review:
+                    folder.mkdir()
+                    made_review = True
                     summary = review(
                         folder, a, b, rate, match, baseline, out / gain, info, lead
                     )
-                    os.link(tmp.name, dest)
-                except BaseException:
-                    shutil.rmtree(folder, ignore_errors=True)
-                    raise
-                info.update(review=str(folder / "index.html"), quality=summary)
-            else:
+                    info.update(review=str(folder / "index.html"), quality=summary)
+                if opt.save_fit:
+                    path = opt.save_fit
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.NamedTemporaryFile(dir=path.parent) as saved:
+                        saved.write(fit.encode(a, b, rate, match, settings(opt)))
+                        saved.flush()
+                        os.link(saved.name, path)
+                        made_fit = True
+                        info["saved_fit"] = str(path)
                 os.link(tmp.name, dest)
+            except BaseException:
+                if made_fit:
+                    opt.save_fit.unlink(missing_ok=True)
+                if made_review:
+                    shutil.rmtree(folder, ignore_errors=True)
+                raise
     except Mismatch as e:
         info.update(status="mismatch", error=str(e))
     except (OSError, TypeError, ValueError) as e:
@@ -325,6 +415,8 @@ def emit(result, as_json):
                 if r["weak_seconds"]:
                     print("低置信窗口中心（秒）", *r["weak_seconds"])
                 if "output" in r:
+                    if "saved_fit" in r:
+                        print("拟合参数", r["saved_fit"])
                     if "review" in r:
                         print(f"诊断与试听 {r['review']}")
                     if r["profile_strength"] and not r["profile_used"]:
@@ -347,7 +439,7 @@ def main():
                 p.print_help(sys.stderr)
                 return 2
             args = interactive()
-        opt = p.parse_args(args)
+        opt = parse(p, args)
         if not 0 <= opt.max_offset_ms <= 1000:
             raise ValueError("微移上限范围为 0–1000 ms")
         if not 1 <= opt.local_samples <= 20:
@@ -360,8 +452,8 @@ def main():
             raise ValueError("侧声道引导强度范围为 0–1")
         if opt.side_guide and not opt.profile_strength:
             raise ValueError("侧声道引导需要 --profile-strength 大于 0")
-        if not 0 <= opt.second_pass <= 1:
-            raise ValueError("二次抵消强度范围为 0–1")
+        if not 0 <= opt.refinement <= 1:
+            raise ValueError("拟合修正强度范围为 0–1")
         if opt.multiband and not opt.profile_strength:
             raise ValueError("分频补偿需要 --profile-strength 大于 0")
         results = [process(opt, pair) for pair in jobs(opt)]
