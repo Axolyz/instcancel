@@ -1,0 +1,37 @@
+name: Publish to PyPI
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GitHub release tag
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Verify and upload the released Python packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${TAG#v}
+          wheel="instcancel-$version-py3-none-any.whl"
+          source="instcancel-$version.tar.gz"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$wheel" -p "$source" -p SHA256SUMS
+          for file in "$wheel" "$source"; do
+            sha256sum "$file" | grep -Fx -f - SHA256SUMS
+          done
+          uv publish --trusted-publishing always "$wheel" "$source"
