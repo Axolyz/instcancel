@@ -6,10 +6,33 @@
 
 ## 快速开始
 
+### Windows x64 免 Python 安装
+
+下载 [instcancel-windows-x86_64.exe](https://github.com/Axolyz/instcancel/releases/download/v0.1.1/instcancel-windows-x86_64.exe)。程序未签名，运行前可用 `Get-FileHash .\instcancel-windows-x86_64.exe` 对照发行页的 SHA256SUMS。已安装 FFmpeg 且能在终端调用 ffmpeg 和 ffprobe 时可跳过第一行。
+
+```powershell
+winget install --id Gyan.FFmpeg -e
+# 仅交互菜单需要 Gum
+winget install --id charmbracelet.gum -e
+```
+
+在 EXE 所在目录重新打开 PowerShell。把下面的文件名换成自己的路径，带空格的路径保留引号。
+
+```powershell
+ffmpeg -version
+ffprobe -version
+.\instcancel-windows-x86_64.exe "原唱.flac" "伴奏.flac" -o lead.wav --review
+Start-Process .\lead.review\index.html
+```
+
+装了 Gum 时也可以直接在终端运行 `.\instcancel-windows-x86_64.exe` 进入菜单。
+
+### 各平台 Python 安装
+
 需要 Python 3.11+、FFmpeg 和 ffprobe。macOS 可用 `brew install ffmpeg gum` 安装音频工具和可选的交互菜单。已安装 uv 时执行以下命令。也可在项目目录的 Python 虚拟环境中运行 `python -m pip install .`。
 
 ```sh
-uv tool install https://github.com/Axolyz/instcancel/releases/download/v0.1.0/instcancel-0.1.0-py3-none-any.whl
+uv tool install https://github.com/Axolyz/instcancel/releases/download/v0.1.1/instcancel-0.1.1-py3-none-any.whl
 instcancel --version
 instcancel mix.flac instrumental.flac -o residual.wav --review
 ```
@@ -29,7 +52,7 @@ instcancel --batch pairs.json --json > report.json
 ```
 
 - 默认 standard 输出保守反相，推荐作为后续 PyMSS 输入。aggressive 再压低伴奏主导的频段并收窄侧声道，可能损失气声、偏侧独唱或叠唱。两种模式都不会调用神经网络。
-- 输出双声道 32 位浮点 WAV，峰值超过 0.97 时整体衰减。输出目录可自动创建，已有文件拒绝覆盖。写入用同目录临时文件和硬链接，目标文件系统需要支持硬链接。
+- 输出双声道 32 位浮点 WAV，峰值超过 0.97 时整体衰减。输出目录可自动创建，已有文件拒绝覆盖。Windows 在同一卷内重命名临时文件，Linux 和 macOS 需要支持硬链接的文件系统。
 - 批次清单使用 JSON 数组，路径相对清单所在目录。每项顺序执行，音频读取或匹配失败时继续下一项。仅分析时不要求 output。
 
 ```json

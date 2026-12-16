@@ -1,5 +1,8 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+  pull_request:
 permissions:
   contents: read
 
@@ -44,6 +47,21 @@ jobs:
         shell: bash
         run: |
           uv pip install pyinstaller
+          uv run --no-sync python - <<'PY'
+          import sys
+          from pathlib import Path
+          from importlib.metadata import distribution
+          notices = [Path('LICENSE').read_text(encoding='utf8')]
+          notices.append((Path(sys.base_prefix) / 'LICENSE.txt').read_text(encoding='utf8'))
+          for name in ('numpy', 'scipy', 'pyinstaller'):
+              package = distribution(name)
+              texts = [package.locate_file(f).read_text(encoding='utf8', errors='replace')
+                       for f in package.files if f.name.lower().startswith(('license','copying'))
+                       and f.suffix in ('', '.txt', '.md', '.rst')]
+              assert texts, name
+              notices.extend([name + ' ' + package.version, *texts])
+          Path('dist/NOTICES.txt').write_text('\n\n'.join(notices), encoding='utf8')
+          PY
           echo 'from instcancel import main; raise SystemExit(main())' > launcher.py
           uv run --no-sync pyinstaller --onefile --name instcancel-windows-x86_64 --copy-metadata instcancel --collect-data instcancel launcher.py
           exe=dist/instcancel-windows-x86_64.exe
@@ -58,5 +76,7 @@ jobs:
         if: runner.os == 'Windows'
         with:
           name: windows-x64
-          path: dist/*.exe
+          path: |
+            dist/*.exe
+            dist/NOTICES.txt
           if-no-files-found: error

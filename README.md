@@ -10,10 +10,31 @@ Use the result as a starting point for vocal isolation, transcription or further
 
 Use the **same recording, arrangement and edit**. A radio edit and an album instrumental need editing first. Prefer lossless sources. Both inputs must be at least two seconds long.
 
+### Windows x64
+
+Download [instcancel-windows-x86_64.exe](https://github.com/Axolyz/instcancel/releases/download/v0.1.1/instcancel-windows-x86_64.exe). Python is included. Install FFmpeg separately, then reopen PowerShell in the folder containing the EXE.
+
+```powershell
+winget install --id Gyan.FFmpeg -e
+# Optional interactive picker
+winget install --id charmbracelet.gum -e
+```
+
+```powershell
+ffmpeg -version
+ffprobe -version
+.\instcancel-windows-x86_64.exe "Full Mix.flac" "Instrumental.flac" -o lead.wav --review
+Start-Process .\lead.review\index.html
+```
+
+Run the EXE without arguments in a terminal to use Gum. The executable is unsigned. Compare `Get-FileHash .\instcancel-windows-x86_64.exe` with the release's SHA256SUMS before running.
+
+### Python on all platforms
+
 Install Python 3.11+ and put FFmpeg and ffprobe on your PATH. With [uv](https://docs.astral.sh/uv/), install the wheel in an isolated environment.
 
 ```sh
-uv tool install https://github.com/Axolyz/instcancel/releases/download/v0.1.0/instcancel-0.1.0-py3-none-any.whl
+uv tool install https://github.com/Axolyz/instcancel/releases/download/v0.1.1/instcancel-0.1.1-py3-none-any.whl
 instcancel --version
 instcancel mix.flac instrumental.flac --analyze --json
 instcancel mix.flac instrumental.flac -o residual.wav --review
@@ -21,7 +42,7 @@ instcancel mix.flac instrumental.flac -o residual.wav --review
 
 Alternatively, run `python -m pip install .` from the repository root in a virtual environment. On macOS, `brew install ffmpeg gum` supplies the audio tools and the optional [Gum](https://github.com/charmbracelet/gum) picker. Start the picker with `instcancel` in a terminal. Command help is bilingual. The picker, review page and error messages are in Chinese.
 
-Output is a stereo float32 WAV at the mix's sample rate and decoded frame count. The mix timeline stays fixed. Peaks over 0.97 trigger whole-track attenuation reported as `peak_gain`. Existing files are never overwritten. Choose a filesystem supporting hard links and allow memory for full-track decoding.
+Output is a stereo float32 WAV at the mix's sample rate and decoded frame count. The mix timeline stays fixed. Peaks over 0.97 trigger whole-track attenuation reported as `peak_gain`. Existing files are never overwritten. Allow memory for full-track decoding. Linux and macOS outputs require hard links. Windows uses a same-volume rename.
 
 ## Listen before tuning
 
