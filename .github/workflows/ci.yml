@@ -48,12 +48,16 @@ jobs:
         run: |
           curl -fsSL --retry 3 https://github.com/charmbracelet/gum/releases/download/v2.0.2/gum_2.0.2_Windows_x86_64.zip -o gum.zip
           echo "0397091dec9b4e8f00e02b90fd3eb07bf45acabbdb61d67437950f18e03a8b79  gum.zip" | sha256sum -c -
-          unzip -j gum.zip '*/gum.exe' '*/LICENSE' -d vendor
           uv pip install pyinstaller
           uv run --no-sync python - <<'PY'
           import sys
+          from zipfile import ZipFile
           from pathlib import Path
           from importlib.metadata import distribution
+          Path('vendor').mkdir()
+          with ZipFile('gum.zip') as archive:
+              for name in ('gum.exe', 'LICENSE'):
+                  Path('vendor', name).write_bytes(archive.read('gum_2.0.2_Windows_x86_64/' + name))
           notices = [Path('LICENSE').read_text(encoding='utf8')]
           notices.append((Path(sys.base_prefix) / 'LICENSE.txt').read_text(encoding='utf8'))
           for name in ('numpy', 'scipy', 'pyinstaller'):
