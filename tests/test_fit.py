@@ -87,6 +87,34 @@ class FitTests(unittest.TestCase):
             (self.root / "a.wav").read_bytes(), (self.root / "b.wav").read_bytes()
         )
 
+    def test_reference_calibration_and_replay(self):
+        # Reuse the same fixture with a quieter reference.
+        path = self.root / "ref.wav"
+        rate, ref = wavfile.read(path)
+        wavfile.write(path, rate, ref / 2)
+        info = self.invoke("a.wav", "--save-fit", "cal.json")
+        self.assertAlmostEqual(info["reference_gain"], 2, places=4)
+        self.invoke("b.wav", "--load-fit", "cal.json")
+        self.assertEqual(
+            (self.root / "a.wav").read_bytes(), (self.root / "b.wav").read_bytes()
+        )
+        _, out = wavfile.read(self.root / "a.wav")
+        _, mix = wavfile.read(self.root / "mix.wav")
+        self.assertLess(np.std(out - (mix - ref)), 0.005)
+        doc = json.loads((self.root / "cal.json").read_text())
+        doc["profile"]["reference_gain"] = 10
+        (self.root / "bad.json").write_text(json.dumps(doc))
+        self.invoke("c.wav", "--load-fit", "bad.json", code=1)
+
+    def test_gain_requires_agreement(self):
+        from instcancel.transfer import reference_gain
+
+        scores = np.ones(4)
+        for gains in [[1.01] * 4, [1.5, 1.5, 1, 1], [5] * 4]:
+            self.assertEqual(reference_gain(gains, scores), 1)
+        self.assertEqual(reference_gain([2] * 4, scores * 0.92), 1)
+        self.assertEqual(reference_gain([0.5] * 3 + [1], scores), 0.5)
+
     def test_observation_budget(self):
         local = np.full((2, 2, 4), 0.4 + 0.2j)
         profile = np.full((2, 4), 0.92 + 0.05j)

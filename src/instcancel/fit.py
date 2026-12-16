@@ -51,6 +51,7 @@ def array(value, shape, low, high, dtype="f"):
 class Fit:
     replay: bool = False
     profile: tuple | None = None
+    reference_gain: float = 1.0
     envelopes: dict = field(default_factory=dict)
 
     def curve(self, key, values, start, region, total):
@@ -74,6 +75,7 @@ class Fit:
                 "imag": curve.imag,
                 "trust": trust,
                 "windows": count,
+                "reference_gain": self.reference_gain,
             }
         doc = {
             "format": FORMAT,
@@ -131,6 +133,10 @@ class Fit:
                     or not settings["profile_strength"]
                 ):
                     raise ValueError("参考频响与设置不一致")
+                gain = profile.get("reference_gain", 1.0)
+                if type(gain) not in (int, float) or not 0.25 <= gain <= 4:
+                    raise ValueError("伴奏基础增益超出 0.25–4")
+                fit.reference_gain = gain
                 fit.profile = (h, trust, count)
                 frames = (len(a) + FFT_SIZE // 2) // HOP + 1
                 fit.envelopes["broadband"] = array(

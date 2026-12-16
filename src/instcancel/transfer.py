@@ -15,13 +15,27 @@ def band_starts(rate):
     return starts[starts < len(freq)]
 
 
+def reference_gain(gains, similarity):
+    """Calibrate only persistent level differences in near-identical passages."""
+    clean = np.asarray(gains)[similarity >= 0.97]
+    if len(clean) < 3:
+        return 1.0
+    gain = float(np.median(clean))
+    if not 0.25 <= gain <= 4 or abs(20 * np.log10(gain)) < 1:
+        return 1.0
+    # Require a supermajority within half a dB, including at least three votes.
+    agree = np.abs(20 * np.log10(clean / gain)) <= 0.5
+    return gain if agree.sum() >= 3 and agree.mean() >= 0.75 else 1.0
+
+
 def learn_response(spectra, anchors, rate, hop):
     """Estimate a complex M/S transfer curve from up to 48 similar seconds."""
     if len(anchors) < 3:
-        return None
+        return None, 1.0
     chosen = np.linspace(0, len(anchors) - 1, min(len(anchors), 48), dtype=int)
     estimates = []
     similarity = []
+    gains = []
     for i in chosen:
         center = anchors[i]
         frames = np.rint((center + np.linspace(-0.43, 0.43, 11)) * rate / hop).astype(
@@ -36,25 +50,24 @@ def learn_response(spectra, anchors, rate, hop):
         q = band(abs(x) ** 2)
         cross = band(x * y.conj())
         similarity.append(float(cross.real.sum() / np.sqrt(p.sum() * q.sum() + 1e-12)))
+        gains.append(float(cross.real.sum() / (p.sum() + 1e-8)))
         h = cross / (p + 1e-8)
-        valid = (
-            (abs(cross) ** 2 > 0.72 * p * q)
-            & (p > 1e-5 * p.max() + 1e-7)
-            & (abs(h) < 2)
-            & (abs(h) > 0.25)
-        )
+        valid = (abs(cross) ** 2 > 0.72 * p * q) & (p > 1e-5 * p.max() + 1e-7)
         estimates.append(np.where(valid, h, 0))
     stack = np.array(estimates)
     # Prefer the cleanest windows if several are available. When even the
     # strongest examples are contaminated, reduce the influence of the curve.
     similarity = np.asarray(similarity)
+    gain = reference_gain(gains, similarity)
+    if gain != 1:
+        stack /= gain
     clean = similarity >= 0.95
     if clean.sum() >= 6:
         stack = stack[clean]
     reliability = float(np.clip((np.sort(similarity)[-3] - 0.80) / 0.16, 0, 1))
     # Median only over coherent estimates. Require repeated support and
     # agreement before allowing the learned filter to affect a band.
-    mask = stack == 0
+    mask = (abs(stack) <= 0.25) | (abs(stack) >= 2)
 
     def median(v):
         return np.ma.median(np.ma.array(v, mask=mask), axis=0).filled(0)
@@ -69,8 +82,8 @@ def learn_response(spectra, anchors, rate, hop):
     )
     trust *= reliability
     if not np.any(trust):
-        return None
-    return curve.astype("F"), trust.astype("f"), len(stack)
+        return None, 1.0
+    return (curve.astype("F"), trust.astype("f"), len(stack)), gain
 
 
 def ramp(values, low, high):

@@ -295,15 +295,15 @@ def cancel(
         return x, y
 
     if fit is not None and fit.replay:
-        profile = fit.profile
+        profile, reference_gain = fit.profile, fit.reference_gain
     else:
-        profile = (
+        profile, reference_gain = (
             transfer.learn_response(spectra, match.anchors, F, hop)
             if profile_strength
-            else None
+            else (None, 1.0)
         )
         if fit is not None:
-            fit.profile = profile
+            fit.profile, fit.reference_gain = profile, reference_gain
     if diagnostics is not None:
         diagnostics.update(
             multiscale=multiscale,
@@ -313,6 +313,7 @@ def cancel(
             second_pass=options.refinement,
             profile_strength=profile_strength,
             profile_used=profile is not None,
+            reference_gain=reference_gain,
             profile_windows=profile[2] if profile is not None else 0,
         )
     o = np.zeros((len(a) + N + N // 2, 2), "f")
@@ -323,6 +324,8 @@ def cancel(
         j = l - ix.start
         sub = slice(j, j + 256)
         x, y = spectra(ix)
+        if reference_gain != 1:
+            y *= reference_gain
 
         def curves(key, values, start=ix.start, region=sub):
             if fit is None:
