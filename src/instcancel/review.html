@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InstCancel · 分离诊断</title>
+<style>
+:root{color-scheme:dark;--muted:#a6b6ca;--teal:#74ead4;--gold:#ffc084}
+*{box-sizing:border-box}body{margin:0;background:#0c1119;color:#edf2f9;font:15px/1.6 system-ui,sans-serif}main{max-width:1140px;padding:30px 4%;margin:auto}
+header,.flex{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(22px,3vw,32px);overflow-wrap:anywhere;line-height:1.25;margin:18px 0 9px}
+h2{font-size:18px;margin:0 0 10px}small,p,.muted{color:var(--muted);font-size:13px}p{margin:8px 0}
+a,strong,.b{color:var(--teal)}.a{color:var(--gold)}a{text-underline-offset:4px}
+section{margin:19px 0;background:#131d29;border:1px solid #293747;border-radius:14px;padding:20px}
+button{background:#1b293a;color:#dce7f9;border:1px solid #35475c;border-radius:7px;padding:9px 13px;cursor:pointer;font-size:14px}
+select{margin-top:12px;padding:5px 10px;border-radius:6px;background:#1b293a;color:white}button:hover{border-color:var(--teal)}button[aria-pressed=true]{background:var(--teal);color:#03221c;border-color:transparent}
+nav{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0}audio{width:100%;height:42px;margin:6px 0}
+#scope{position:relative;cursor:crosshair}canvas{display:block;width:100%;height:100px;background:#0b111b;border-radius:5px}
+#cursor{position:absolute;pointer-events:none;height:100%;top:0;left:0;border-left:1px solid #fffd}
+#point{position:sticky;top:0;background:#131d29;padding:7px 0;z-index:2;font-size:13px;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;text-align:right;font-size:14px}
+th,td{padding:7px 3px;border-bottom:1px solid #2a3746}th{font-weight:500;color:var(--muted)}td:first-child,th:first-child{text-align:left}
+#plots small{display:block;margin-top:11px}#plots canvas.line{height:75px}#plots .flex{gap:5px}
+@media(max-width:600px){main{padding:14px 3%}section{padding:12px}td,th{font-size:12px}button{padding:7px}}
+</style>
+<main>
+<header><strong>InstCancel　/　分离诊断</strong><a href="report.json">查看 JSON ↗</a></header>
+<h1 id="name"></h1><div class="muted" id="config"></div>
+<section>
+<div class="flex"><h2>优先复听</h2><small>依据与伴奏相关的残留能量排序</small></div>
+<nav id="clips"></nav><p id="times"></p>
+<nav id="versions"></nav><audio controls preload="metadata" id="player"></audio>
+<div class="flex"><small>单轨切换保留播放位置。连播先 A 后 B，间隔 0.5 秒。每组共用同一增益。</small><a id="download" download>保存片段</a></div>
+</section>
+<section>
+<h2>全曲对照</h2>
+<p id="legend"></p>
+<table><thead><tr><th>指标</th><th class="a">A · 对照</th><th class="b">B · 本次</th></tr></thead><tbody id="summary"></tbody></table>
+<p>近纯伴奏按高相似窗口中相关系数 ≥ 0.97 估计，可能含人声。其余窗口没有经过人声识别。相关残留越低，共同信号通常越少。非相关分量变化接近 0 表示这部分能量较稳定，不能单独证明人声完整。</p>
+</section>
+<section>
+<h2>频谱与时间轴</h2>
+<p>横轴为整首时间，纵轴为频率（下低上高）。四轨共用 −90 至 0 dB 色标，深蓝最弱，浅黄最强。移动指针可查时间与频率。</p>
+<div id="point"></div><div id="scope"><div id="plots"></div><div id="cursor"></div></div>
+<div class="flex" id="ticks"></div>
+<p>增益按移除信号与对齐伴奏的能量比估算。偏移为局部修正后的采样点数。相关残留以伴奏为基准。橙线为 A，绿线为 B。</p>
+</section>
+<section><h2>分频残留与参考稳定性</h2>
+<table><thead><tr><th>频段 Hz</th><th class="a">A / dB</th><th class="b">B / dB</th><th>参考增益四分位距 / dB</th></tr></thead><tbody id="bands"></tbody></table>
+<p>四分位距反映高相似窗口之间的电平比变化，越小通常越稳定。少于三个有效窗口时留空。所有估计均在还原峰值保护增益后计算。</p>
+</section>
+</main>
+<script>
+const d=__DATA__, spec=__IMAGES__, cfg=d.settings, $=id=>document.getElementById(id);
+const fmt=x=>x==null?'—':x.toFixed(2), clock=x=>Math.floor(x/60)+':'+String(Math.floor(x%60)).padStart(2,'0');
+$('name').textContent=cfg.mix.split('/').pop();
+const options=[cfg.mode,'参考 '+cfg.profile_strength,cfg.multiscale&&'多时间尺度',cfg.multiband&&(cfg.multiband_used?'分频补偿':'分频补偿未生效'),cfg.second_pass&&'二次抵消 '+cfg.second_pass,cfg.side_guide&&'侧声道引导 '+cfg.side_guide].filter(Boolean).join(' · ');
+$('config').textContent=clock(d.duration)+'　/　'+cfg.sample_rate+' Hz　/　对齐覆盖 '+(cfg.coverage*100).toFixed(1)+'%　/　'+options;
+$('legend').textContent='A · '+(cfg.baseline=='standard'?'标准模式':'仅局部估计')+'　　B · '+options;
+const player=$('player');
+let clip=d.clips[0],source='ab';
+function buttons(id,items,choose){
+ const nav=$(id);
+ for (const [key,title] of items){
+  const btn=document.createElement('button');btn.textContent=title;btn.dataset.key=key;
+  btn.onclick=()=>choose(key);nav.append(btn);
+ }
+}
+function select(id,key){for(const btn of $(id).children) btn.setAttribute('aria-pressed',btn.dataset.key==key)}
+function play(c,key){
+ const running=!player.paused, t=player.currentTime;
+ const pos=c===clip && key!=='ab' && source!=='ab'?t:0;
+ clip=c;source=key;select('clips',clip.rank);select('versions',source);
+ if($('plots').children.length)inspect(c.peak/d.duration);
+ const url=c.rank+'-'+key+'.wav';player.src=url;$('download').href=url;
+ player.currentTime=pos;
+ if(running)player.play().catch(()=>{});
+ $('times').textContent=clock(c.start)+' – '+clock(c.end)+'　重点 '+clock(c.peak)+'　B 相关残留 '+fmt(d.seconds[c.peak].b.related_db)+' dB';
+}
+buttons('clips',d.clips.map(c=>[c.rank,'#'+c.rank+'　'+clock(c.peak)]),k=>play(d.clips[k-1],source));
+buttons('versions',[['mix','原唱'],['instrumental','伴奏'],['a','A · 对照'],['b','B · 本次'],['ab','A → B 连播']],k=>play(clip,k));play(clip,'ab');
+function row(id,items){const tr=$(id).insertRow();for(const cell of items) tr.insertCell().textContent=cell}
+for(const [key,title] of [['clean_depth_db','近纯伴奏电平降幅 / dB'],['anchor_depth_db','高相似段电平降幅 / dB'],['other_related_db','其他可信段相关残留 / dB'],['onset_db','瞬态相关残留 / dB'],['other_change_db','其他可信段非相关分量变化 / dB'],['lead_sdr_db','参考人声 SDR / dB'],['lead_projection','参考人声投影系数']]){
+ if(key in d.a)row('summary',[title,fmt(d.a[key]),fmt(d.b[key])])
+}
+d.anchor_gain_iqr_db.forEach((v,i)=>row('bands',[d.bands_hz[i]+'–'+d.bands_hz[i+1],fmt(d.a.band_related_db[i]),fmt(d.b.band_related_db[i]),fmt(v)]));
+const colors=[[8,13,25],[24,38,80],[59,60,134],[148,64,145],[226,96,87],[255,177,75],[255,251,198]];
+function canvas(title,w,h){
+ const label=document.createElement('small');label.textContent=title;
+ const el=document.createElement('canvas');el.width=w;el.height=h;$('plots').append(label,el);return el.getContext('2d')
+}
+spec.images.forEach((encoded,i)=>{
+ const bytes=atob(encoded),h=spec.hz.length,w=bytes.length/h;
+ const ctx=canvas(['原唱','对齐伴奏','A · 对照','B · 本次'][i],w,h);
+ const pixels=ctx.createImageData(w,h);
+ for(let j=0;j<bytes.length;j++){
+  let v=bytes.charCodeAt(j)*6/256,k=Math.floor(v),off=((h-1-j%h)*w+Math.floor(j/h))*4;
+  for(let c=0;c<3;c++) pixels.data[off+c]=colors[k][c]+(colors[k+1][c]-colors[k][c])*(v-k);
+  pixels.data[off+3]=255;
+ }
+ ctx.putImageData(pixels,0,0)
+});
+function chart(title,series,min,max){
+ const ctx=canvas(title+'　'+fmt(min)+' ~ '+fmt(max),1400,110);ctx.canvas.className='line';
+ for(const y of [27,55,82]){ctx.fillStyle='#243040';ctx.fillRect(0,y,1400,1)}
+ series.forEach(([color,values])=>{
+  ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=2;
+  let pen=false;
+  values.forEach((v,i)=>{
+    if(v==null){pen=false;return}
+    const x=(i+.5)*1400/values.length,y=106-Math.min(1,Math.max(0,(v-min)/(max-min)))*102;
+    if(pen)ctx.lineTo(x,y);else ctx.moveTo(x,y);
+    pen=true;
+  });ctx.stroke()
+ })
+}
+const offsets=d.seconds.map(r=>r.offset_samples);
+chart('偏移 / 采样点',[['#91bafe',offsets]],Math.min(...offsets)-.02,Math.max(...offsets)+.02);
+for(const [k,label,lo,hi] of [['removed_gain_db','移除增益 / dB',-15,6],['related_db','相关残留 / dB',-65,0]]){
+ chart(label,[['#ffc084',d.seconds.map(r=>r.a[k])],['#74ead4',d.seconds.map(r=>r.b[k])]],lo,hi)
+}
+const pick=document.createElement('select');pick.setAttribute('aria-label','残留曲线频段');
+pick.add(new Option('瞬态相关残留','-1'));
+d.bands_hz.slice(1).forEach((v,i)=>pick.add(new Option(d.bands_hz[i]+' – '+v+' Hz',i)));
+$('plots').append(pick);
+function value(r){return pick.value==='-1'?r.onset_db:r.bands_db[Number(pick.value)]}
+function redraw(){
+ while(pick.nextSibling)pick.nextSibling.remove();
+ chart('分项相关残留 / dB',[['#ffc084',d.seconds.map(r=>value(r.a))],['#74ead4',d.seconds.map(r=>value(r.b))]],-75,0)
+}
+pick.onchange=redraw;redraw();
+for(let i=0;i<=5;i++){const el=document.createElement('small');el.textContent=clock(i*d.duration/5);$('ticks').append(el)}
+function inspect(f,hz=''){
+ const r=d.seconds[Math.min(Math.floor(f*d.duration),d.seconds.length-1)];
+ $('cursor').style.left=f*100+'%';
+ $('point').textContent=clock(f*d.duration)+'　'+({anchor:'高相似',weak:'低置信',other:'其他'}[r.region])+'　偏移 '+r.offset_samples.toFixed(3)+'　B 增益 '+fmt(r.b.removed_gain_db)+' dB　相关残留 '+fmt(r.b.related_db)+' dB　分项 A / B '+fmt(value(r.a))+' / '+fmt(value(r.b))+' dB　'+hz
+}
+$('scope').onpointermove=e=>{
+ const rect=$('scope').getBoundingClientRect(),el=e.target;
+ let hz='';
+ if(el.tagName==='CANVAS'&&!el.className) hz=Math.round(spec.hz[Math.min(spec.hz.length-1,Math.max(0,Math.floor((1-e.offsetY/el.clientHeight)*spec.hz.length)))])+' Hz';
+ inspect(Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width)),hz)
+};
+inspect(clip.peak/d.duration);
+</script></html>

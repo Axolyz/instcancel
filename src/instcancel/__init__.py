@@ -29,6 +29,7 @@ def interactive():
     mode = pick(
         "choose",
         "standard · 保守反相",
+        "custom · 自选算法与 A/B 诊断包",
         "guided · 侧声道引导（实验性，适合联动压缩）",
         "local · 仅局部估计（关闭参考频响）",
         "aggressive · 加强频谱抑制",
@@ -38,6 +39,28 @@ def interactive():
     args = [str(mix), inst, "--max-offset-ms", limit]
     if mode == "analyze":
         return args + ["--analyze"]
+    if mode == "custom":
+        selected = pick(
+            "choose",
+            "--no-limit",
+            "--header",
+            "空格多选，回车确认",
+            "review · 诊断与 A/B 试听",
+            "multiscale · 多时间尺度",
+            "multiband · 分频动态补偿",
+            "second-pass · 受限二次抵消",
+            "side-guide · 侧声道引导",
+            "aggressive · 加强抑制",
+        )
+        mode = "standard"
+        for choice in selected.splitlines():
+            key = choice.split()[0]
+            if key == "aggressive":
+                mode = key
+            else:
+                args.append("--" + key)
+                if key in ("second-pass", "side-guide"):
+                    args.append("1")
     dest = pick(
         "input",
         "--prompt",
@@ -96,6 +119,23 @@ def parser():
         default=0.0,
         help="实验性侧声道引导，适合联动压缩。强度 0–1，默认 0，依赖参考频响",
     )
+    p.add_argument(
+        "--multiscale", action="store_true", help="同时用短、中、长窗口估计局部匹配"
+    )
+    p.add_argument(
+        "--multiband", action="store_true", help="分频动态补偿，依赖参考频响"
+    )
+    p.add_argument(
+        "--second-pass", type=float, default=0.0, help="残留二次抵消强度，0–1，默认 0"
+    )
+    p.add_argument(
+        "--review",
+        action="store_true",
+        help="另存同名 .review 目录，含诊断、频谱和 A/B 试听",
+    )
+    p.add_argument(
+        "--lead-reference", help="与混音严格同轴、同电平的目标人声，用于 --review"
+    )
     p.add_argument("--analyze", action="store_true", help="只分析，不写 WAV")
     p.add_argument(
         "--batch", type=Path, help="JSON 数组，每项包含 mix、instrumental、output"
@@ -105,6 +145,12 @@ def parser():
 
 
 def jobs(opt):
+    if opt.analyze and opt.review:
+        raise ValueError("--review 需要导出音频，不能与 --analyze 同用")
+    if opt.lead_reference and (opt.batch or not opt.review):
+        raise ValueError(
+            "--lead-reference 需要单曲 --review，批量请在清单中填写 lead_reference"
+        )
     if opt.analyze and opt.output:
         raise ValueError("--analyze 不写文件，请移除 -o")
     if opt.batch:
@@ -131,6 +177,10 @@ def jobs(opt):
             if not isinstance(name, str) or not name:
                 raise ValueError(f"缺少 {key}")
             paths.append(base / Path(name).expanduser())
+        if opt.review and row.get("lead_reference") is not None:
+            if not isinstance(row["lead_reference"], str) or not row["lead_reference"]:
+                raise ValueError("lead_reference 需要文件路径")
+            paths.append(base / Path(row["lead_reference"]).expanduser())
         result.append(paths)
     return result
 
@@ -152,7 +202,16 @@ def process(opt, paths):
                 raise ValueError("输出必须为 WAV")
             if os.path.lexists(dest):
                 raise FileExistsError(f"输出已存在 {dest}")
+            folder = dest.with_suffix(".review")
+            if opt.review and os.path.lexists(folder):
+                raise FileExistsError(f"诊断目录已存在 {folder}")
         a, rate = decode(mix)
+        lead = None
+        if len(paths) == 4:
+            lead, _ = decode(paths[3], rate)
+            if lead.shape != a.shape or not np.any(lead):
+                raise ValueError("参考人声必须非静音且与混音等长")
+            info["lead_reference"] = str(paths[3])
         b, _ = decode(inst, rate)
         match = align(
             a, b, rate, opt.max_offset_ms, opt.local_samples, opt.anchor_correlation
@@ -193,13 +252,12 @@ def process(opt, paths):
             progress,
             profile_strength=opt.profile_strength,
             side_guide=opt.side_guide,
+            multiscale=opt.multiscale,
+            multiband=opt.multiband,
+            second_pass=opt.second_pass,
             diagnostics=info,
         )
         dest.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".wav") as tmp:
-            write(tmp, rate, out)
-            tmp.flush()
-            os.link(tmp.name, dest)
         info.update(
             output=str(dest),
             mode=opt.mode,
@@ -214,6 +272,38 @@ def process(opt, paths):
                 3,
             ),
         )
+        if opt.review:
+            from .review import review
+
+            variant = (
+                opt.multiscale
+                or opt.multiband
+                or opt.side_guide
+                or opt.second_pass
+                or opt.profile_strength != 1
+                or opt.mode != "standard"
+            )
+            info["baseline"] = "standard" if variant else "local"
+            baseline, g = cancel(
+                a, b, rate, match, profile_strength=1.0 if variant else 0.0
+            )
+            baseline /= g
+        with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".wav") as tmp:
+            write(tmp, rate, out)
+            tmp.flush()
+            if opt.review:
+                folder.mkdir()
+                try:
+                    summary = review(
+                        folder, a, b, rate, match, baseline, out / gain, info, lead
+                    )
+                    os.link(tmp.name, dest)
+                except BaseException:
+                    shutil.rmtree(folder, ignore_errors=True)
+                    raise
+                info.update(review=str(folder / "index.html"), quality=summary)
+            else:
+                os.link(tmp.name, dest)
     except Mismatch as e:
         info.update(status="mismatch", error=str(e))
     except (OSError, TypeError, ValueError) as e:
@@ -235,6 +325,8 @@ def emit(result, as_json):
                 if r["weak_seconds"]:
                     print("低置信窗口中心（秒）", *r["weak_seconds"])
                 if "output" in r:
+                    if "review" in r:
+                        print(f"诊断与试听 {r['review']}")
                     if r["profile_strength"] and not r["profile_used"]:
                         print("高相似片段不足或频响不稳定，已用局部估计")
                     if r["side_guide"]:
@@ -268,6 +360,10 @@ def main():
             raise ValueError("侧声道引导强度范围为 0–1")
         if opt.side_guide and not opt.profile_strength:
             raise ValueError("侧声道引导需要 --profile-strength 大于 0")
+        if not 0 <= opt.second_pass <= 1:
+            raise ValueError("二次抵消强度范围为 0–1")
+        if opt.multiband and not opt.profile_strength:
+            raise ValueError("分频补偿需要 --profile-strength 大于 0")
         results = [process(opt, pair) for pair in jobs(opt)]
         emit(results if opt.batch else results[0], opt.json)
         codes = {"ok": 0, "mismatch": 3, "error": 1}

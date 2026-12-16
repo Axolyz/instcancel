@@ -10,6 +10,8 @@ from scipy.fft import irfft, rfft
 from scipy.ndimage import median_filter
 from scipy.ndimage import uniform_filter as uf
 
+from . import refine
+
 
 class Mismatch(ValueError):
     """Inputs need upstream editing."""
@@ -410,6 +412,9 @@ def cancel(
     *,
     profile_strength=1.0,
     side_guide=0.0,
+    multiscale=False,
+    multiband=False,
+    second_pass=0.0,
     diagnostics=None,
 ):
     if not 0 <= profile_strength <= 1:
@@ -418,6 +423,10 @@ def cancel(
         raise ValueError("侧声道引导强度范围为 0–1")
     if side_guide and not profile_strength:
         raise ValueError("侧声道引导需要 --profile-strength 大于 0")
+    if not 0 <= second_pass <= 1:
+        raise ValueError("二次抵消强度范围为 0–1")
+    if multiband and not profile_strength:
+        raise ValueError("分频补偿需要 --profile-strength 大于 0")
     guided = 0
     off = match.offset
     ts, ds = match.times, match.delays
@@ -455,13 +464,19 @@ def cancel(
     )
     if diagnostics is not None:
         diagnostics.update(
+            multiscale=multiscale,
+            multiband=multiband,
+            multiband_used=multiband and profile is not None,
+            second_pass=second_pass,
             profile_strength=profile_strength,
             profile_used=profile is not None,
             profile_windows=profile[2] if profile is not None else 0,
         )
     o = np.zeros((len(a) + 6144, 2), "f")
+    # Extra context for the nested smoothers, held-out pass and suppression.
+    margin = 40 if second_pass else 24
     for l in range(0, len(A), 256):
-        ix = slice(max(0, l - 24), l + 280)
+        ix = slice(max(0, l - margin), l + 256 + margin)
         j = l - ix.start
         sub = slice(j, j + 256)
         x, y = spectra(ix)
@@ -480,14 +495,20 @@ def cancel(
         robust = smooth(wt * x * y.conj()) / (smooth(wt * p) + 1e-8)
         h = 0.28 * prior + 0.72 * robust
         h *= np.minimum(1, 1.13 / (abs(h) + 1e-8)) * np.clip((coh - 0.1) / 0.32, 0, 1)
+        if multiscale:
+            h = refine.multiscale(h, x, y, coh)
         if profile is not None:
             h = blend_response(
                 h, prior, coh, p, pp, mix_power, profile, profile_strength
             )
+            if multiband:
+                h = refine.multiband(h, x, y, profile, F, profile_strength)
             if side_guide:
                 gate = guide_mid(h, x, y, profile, side_guide * profile_strength)
                 guided += int(np.count_nonzero(gate[sub]))
         residual = x - y * h
+        if second_pass:
+            residual = refine.second_pass(residual, y, coh, second_pass)
         if aggressive:
             en = uf(abs(residual) ** 2, (3, 1, 3)).clip(0)
             noise = uf(p, (3, 1, 3)).clip(0) * 0.065
