@@ -8,12 +8,10 @@
 
 ### Windows x64 免 Python 安装
 
-下载 [instcancel-windows-x86_64.exe](https://github.com/Axolyz/instcancel/releases/download/v0.1.1/instcancel-windows-x86_64.exe)。程序未签名，运行前可用 `Get-FileHash .\instcancel-windows-x86_64.exe` 对照发行页的 SHA256SUMS。已安装 FFmpeg 且能在终端调用 ffmpeg 和 ffprobe 时可跳过第一行。
+下载 [instcancel-windows-x86_64.exe](https://github.com/Axolyz/instcancel/releases/download/v0.1.2/instcancel-windows-x86_64.exe)。程序未签名，运行前可用 `Get-FileHash .\instcancel-windows-x86_64.exe` 对照发行页的 SHA256SUMS。已安装 FFmpeg 且能在终端调用 ffmpeg 和 ffprobe 时可跳过第一行。
 
 ```powershell
 winget install --id Gyan.FFmpeg -e
-# 仅交互菜单需要 Gum
-winget install --id charmbracelet.gum -e
 ```
 
 在 EXE 所在目录重新打开 PowerShell。把下面的文件名换成自己的路径，带空格的路径保留引号。
@@ -25,7 +23,7 @@ ffprobe -version
 Start-Process .\lead.review\index.html
 ```
 
-装了 Gum 时也可以直接在终端运行 `.\instcancel-windows-x86_64.exe` 进入菜单。
+EXE 内置 Gum，优先使用 PATH 中的版本。用 --gum-version 查看版本。直接在终端运行 `.\instcancel-windows-x86_64.exe` 进入菜单。
 
 ### 各平台 Python 安装
 

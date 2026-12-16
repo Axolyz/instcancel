@@ -46,6 +46,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
+          curl -fsSL --retry 3 https://github.com/charmbracelet/gum/releases/download/v2.0.2/gum_2.0.2_Windows_x86_64.zip -o gum.zip
+          echo "0397091dec9b4e8f00e02b90fd3eb07bf45acabbdb61d67437950f18e03a8b79  gum.zip" | sha256sum -c -
+          unzip -j gum.zip '*/gum.exe' '*/LICENSE' -d vendor
           uv pip install pyinstaller
           uv run --no-sync python - <<'PY'
           import sys
@@ -60,12 +63,15 @@ jobs:
                        and f.suffix in ('', '.txt', '.md', '.rst')]
               assert texts, name
               notices.extend([name + ' ' + package.version, *texts])
+          notices.extend(['Gum 2.0.2', Path('vendor/LICENSE').read_text(encoding='utf8')])
           Path('dist/NOTICES.txt').write_text('\n\n'.join(notices), encoding='utf8')
           PY
           echo 'from instcancel import main; raise SystemExit(main())' > launcher.py
-          uv run --no-sync pyinstaller --onefile --name instcancel-windows-x86_64 --copy-metadata instcancel --collect-data instcancel launcher.py
+          uv run --no-sync pyinstaller --onefile --add-binary "vendor/gum.exe:tools" --add-data "vendor/LICENSE:tools" --name instcancel-windows-x86_64 --copy-metadata instcancel --collect-data instcancel launcher.py
           exe=dist/instcancel-windows-x86_64.exe
           "$exe" --version
+          rm vendor/gum.exe
+          PATH=/c/Windows/System32 "$exe" --gum-version | grep -F '2.0.2'
           ffmpeg -v error -f lavfi -i anoisesrc=d=4:r=44100 ref.wav
           cp ref.wav "声 音.wav"
           "$exe" "声 音.wav" ref.wav -o out.wav --review --save-fit out.json

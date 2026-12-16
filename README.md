@@ -12,12 +12,10 @@ Use the **same recording, arrangement and edit**. A radio edit and an album inst
 
 ### Windows x64
 
-Download [instcancel-windows-x86_64.exe](https://github.com/Axolyz/instcancel/releases/download/v0.1.1/instcancel-windows-x86_64.exe). Python is included. Install FFmpeg separately, then reopen PowerShell in the folder containing the EXE.
+Download [instcancel-windows-x86_64.exe](https://github.com/Axolyz/instcancel/releases/download/v0.1.2/instcancel-windows-x86_64.exe). Python and Gum are included. A Gum installation on PATH takes priority. Use --gum-version to check. Install FFmpeg separately, then reopen PowerShell in the folder containing the EXE.
 
 ```powershell
 winget install --id Gyan.FFmpeg -e
-# Optional interactive picker
-winget install --id charmbracelet.gum -e
 ```
 
 ```powershell

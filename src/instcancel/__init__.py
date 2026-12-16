@@ -13,15 +13,25 @@ from importlib.metadata import version
 from pathlib import Path
 
 
+def gum_path():
+    external = shutil.which("gum")
+    if external:
+        return external
+    if getattr(sys, "frozen", False):
+        bundled = Path(sys._MEIPASS) / "tools" / "gum.exe"
+        if bundled.is_file():
+            return str(bundled)
+    raise ValueError(
+        "交互模式需要 Gum (winget install charmbracelet.gum / brew install gum)，也可直接指定两个文件"
+    )
+
+
 def interactive():
-    if not shutil.which("gum"):
-        raise ValueError(
-            "交互模式需要 Gum (winget install charmbracelet.gum / brew install gum)，也可直接指定两个文件"
-        )
+    gum = gum_path()
 
     def pick(*args):
         p = subprocess.run(
-            ["gum", *args], check=False, stdout=subprocess.PIPE, encoding="utf-8"
+            [gum, *args], check=False, stdout=subprocess.PIPE, encoding="utf-8"
         )
         if p.returncode or not p.stdout.strip():
             raise KeyboardInterrupt
@@ -487,6 +497,8 @@ def main():
     args = sys.argv[1:]
     p = parser()
     try:
+        if args == ["--gum-version"]:
+            return subprocess.call([gum_path(), "--version"])
         if not args:
             if not (sys.stdin.isatty() and sys.stdout.isatty()):
                 p.print_help(sys.stderr)

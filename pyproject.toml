@@ -1,6 +1,6 @@
 [project]
 name = "instcancel"
-version = "0.1.1"
+version = "0.1.2"
 description = "Cancel a matching instrumental from a stereo mix with sub-sample alignment and adaptive filtering."
 readme = "README.md"
 license = "MIT"
