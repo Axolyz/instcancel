@@ -29,6 +29,8 @@ def interactive():
     mode = pick(
         "choose",
         "standard · 保守反相",
+        "guided · 侧声道引导（实验性，适合联动压缩）",
+        "local · 仅局部估计（关闭参考频响）",
         "aggressive · 加强频谱抑制",
         "analyze · 仅检查对齐",
     ).split()[0]
@@ -43,6 +45,10 @@ def interactive():
         "--value",
         str(mix.with_name(mix.stem + "." + mode + ".wav")),
     )
+    if mode == "guided":
+        return args + ["--side-guide", "1", "-o", dest]
+    if mode == "local":
+        return args + ["--profile-strength", "0", "-o", dest]
     return args + ["--mode", mode, "-o", dest]
 
 
@@ -83,6 +89,12 @@ def parser():
         type=float,
         default=1.0,
         help="参考频响混合强度，0–1，默认 1。0 使用原局部算法",
+    )
+    p.add_argument(
+        "--side-guide",
+        type=float,
+        default=0.0,
+        help="实验性侧声道引导，适合联动压缩。强度 0–1，默认 0，依赖参考频响",
     )
     p.add_argument("--analyze", action="store_true", help="只分析，不写 WAV")
     p.add_argument(
@@ -180,6 +192,7 @@ def process(opt, paths):
             opt.mode == "aggressive",
             progress,
             profile_strength=opt.profile_strength,
+            side_guide=opt.side_guide,
             diagnostics=info,
         )
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -224,6 +237,10 @@ def emit(result, as_json):
                 if "output" in r:
                     if r["profile_strength"] and not r["profile_used"]:
                         print("高相似片段不足或频响不稳定，已用局部估计")
+                    if r["side_guide"]:
+                        print(
+                            f"侧声道引导生效 {r['side_guided_frames']} 帧（{r['side_coverage']:.1%}）"
+                        )
                     print(
                         f"整体电平变化 {r['level_change_db']:+.2f} dB · 已写入 {r['output']}"
                     )
@@ -247,6 +264,10 @@ def main():
             raise ValueError("高相似窗口相关阈值为 0.5–1")
         if not 0 <= opt.profile_strength <= 1:
             raise ValueError("频响参考强度范围为 0–1")
+        if not 0 <= opt.side_guide <= 1:
+            raise ValueError("侧声道引导强度范围为 0–1")
+        if opt.side_guide and not opt.profile_strength:
+            raise ValueError("侧声道引导需要 --profile-strength 大于 0")
         results = [process(opt, pair) for pair in jobs(opt)]
         emit(results if opt.batch else results[0], opt.json)
         codes = {"ok": 0, "mismatch": 3, "error": 1}

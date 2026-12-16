@@ -175,6 +175,63 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cancel(self.x, self.x, self.rate, m, profile_strength=strength)
 
+    def test_side_guide_linked_gain(self):
+        r = self.rate
+        active = slice(2 * r, 4 * r)
+        t = np.arange(2 * r) / r
+        gain = (0.7 + 0.18 * np.sin(2 * np.pi * 5 * t))[:, None]
+        lead = (0.2 * np.sin(2 * np.pi * 415 * t))[:, None]
+        mix = self.x.copy()
+        mix[active] = self.x[active] * gain + lead
+        m = align(mix, self.x, r)
+        baseline, _ = cancel(mix, self.x, r, m)
+        info = {}
+        guided, _ = cancel(mix, self.x, r, m, side_guide=1, diagnostics=info)
+        self.assertGreater(info["side_coverage"], 0.15)
+        self.assertLess(
+            (guided[active] - lead).std(), (baseline[active] - lead).std() * 0.8
+        )
+        np.testing.assert_allclose(
+            np.diff(guided, axis=1), np.diff(baseline, axis=1), atol=1e-6
+        )
+
+    def test_side_guide_fallback(self):
+        r = self.rate
+        for kind in ["mono", "width", "no_profile"]:
+            with self.subTest(kind=kind):
+                ref = self.x.copy()
+                if kind == "mono":
+                    ref[:, 1] = ref[:, 0]
+                mix = ref.copy()
+                active = mix[2 * r : 4 * r]
+                if kind == "width":
+                    active[:] = 0.6 * active + 0.4 * active.mean(1, keepdims=True)
+                else:
+                    active *= 0.6
+                m = align(mix, ref, r)
+                if kind == "no_profile":
+                    m.anchors = []
+                baseline, _ = cancel(mix, ref, r, m)
+                info = {}
+                guided, _ = cancel(mix, ref, r, m, side_guide=1, diagnostics=info)
+                self.assertEqual(info["side_guided_frames"], 0)
+                np.testing.assert_array_equal(baseline, guided)
+
+    def test_side_guide_options(self):
+        for opts in [
+            ["--side-guide", "1.1"],
+            ["--side-guide", "nan"],
+            ["--side-guide", "-1"],
+            ["--side-guide", "1", "--profile-strength", "0"],
+        ]:
+            p = subprocess.run(
+                ["instcancel", "a", "b", "--json", "--analyze", *opts],
+                check=False,
+                capture_output=True,
+            )
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("侧声道", json.loads(p.stdout)["error"])
+
     def test_reject(self):
         for b in [
             np.roll(self.x, 22500, axis=0),

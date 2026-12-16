@@ -332,6 +332,74 @@ def blend_response(h, prior, coh, p, pp, mix_power, profile, strength):
     return h + blend * (target - h)
 
 
+def guide_mid(h, x, y, profile, strength):
+    """Use short-term Side attenuation only where Mid supports linked gain."""
+    curve, trust, _ = profile
+    ref = y * curve
+    power = abs(ref) ** 2
+    # Robust projection over trusted Side bins. Check the fit before discarding
+    # outliers so a panned singer or changing stereo image can veto the frame.
+    side = power[:, 1]
+    total = (abs(y) ** 2).sum((1, 2))
+    weights = trust[1] * side
+    energy = weights.sum(1)
+    ratio = (x[:, 1] * ref[:, 1].conj()).real / (side + 1e-8)
+    initial = (weights * ratio).sum(1) / (energy + 1e-8)
+    difference = x[:, 1] - initial[:, None] * ref[:, 1]
+    residual = abs(difference) ** 2
+    err = (trust[1] * residual).sum(1) / (energy + 1e-8)
+    robust = weights / (1 + 16 * residual / (side + 1e-8))
+    gain = (robust * ratio).sum(1) / (robust.sum(1) + 1e-8)
+    gate = np.clip((energy / (total + 1e-8) - 0.005) / 0.035, 0, 1)
+    gate *= np.clip((0.08 - err) / 0.06, 0, 1)
+    gate *= np.clip((0.99 - gain) / 0.07, 0, 1) * np.clip((gain - 0.4) / 0.1, 0, 1)
+
+    # Independent left/right gains leak Mid into Side. Project the Side
+    # residual onto the part of Mid not already explained by Side.
+    common = trust[0] * trust[1]
+    shared = (ref[:, 0] * ref[:, 1].conj()).real
+    slope = (common * shared).sum(1) / ((common * side).sum(1) + 1e-8)
+    independent = ref[:, 0] - slope[:, None] * ref[:, 1]
+    leakage = abs((common * (difference * independent.conj()).real).sum(1)) / (
+        (common * abs(independent) ** 2).sum(1) + 1e-8
+    )
+    gate *= np.clip((0.55 * (1 - gain) - leakage) / (0.3 * abs(1 - gain) + 0.005), 0, 1)
+
+    # Verify the same attenuation in independently coherent Mid bins.
+    def smooth(z):
+        return uf(z, (3, 11))
+
+    mid = smooth(power[:, 0]).clip(0) + 1e-8
+    cross = smooth((x[:, 0] * ref[:, 0].conj()).real)
+    observed = smooth(abs(x[:, 0]) ** 2).clip(0)
+    corr = cross / np.sqrt(mid * (observed + 1e-8))
+    w = trust[0] * np.sqrt(mid) * np.clip((corr - 0.82) / 0.15, 0, 1)
+    support = w.sum(1)
+    mid_gain = (w * (cross / mid)).sum(1) / (support + 1e-8)
+    gate *= np.clip((support / (np.sqrt(mid).sum(1) + 1e-8) - 0.03) / 0.12, 0, 1)
+    gate *= np.clip((0.16 - abs(mid_gain - gain)) / 0.10, 0, 1)
+    # A stereo-width change alone is not linked compression. Require
+    # corroboration across several adjacent frames, not just this FFT.
+    evidence = gate * support
+    mass = uf(evidence, 13).clip(0)
+
+    def pool(values):
+        return uf(evidence * values, 13) / (mass + 1e-6)
+
+    attenuation = pool(1 - gain).clip(0, 1)
+    disagreement = pool(abs(mid_gain - gain))
+    gate *= np.clip(
+        (0.65 * attenuation - disagreement) / (0.4 * attenuation + 0.01), 0, 1
+    )
+    gate *= strength
+    # Never extrapolate an unverified gain through a gap.
+    target = curve[0] * gain[:, None]
+    level = np.clip(observed / (mid * gain[:, None] ** 2 + 1e-8), 0, 1)
+    blend = gate[:, None] * trust[0] * level
+    h[:, 0] += blend * (target - h[:, 0])
+    return gate
+
+
 def cancel(
     a,
     b,
@@ -341,10 +409,16 @@ def cancel(
     progress=None,
     *,
     profile_strength=1.0,
+    side_guide=0.0,
     diagnostics=None,
 ):
     if not 0 <= profile_strength <= 1:
         raise ValueError("频响参考强度范围为 0–1")
+    if not 0 <= side_guide <= 1:
+        raise ValueError("侧声道引导强度范围为 0–1")
+    if side_guide and not profile_strength:
+        raise ValueError("侧声道引导需要 --profile-strength 大于 0")
+    guided = 0
     off = match.offset
     ts, ds = match.times, match.delays
     z = np.zeros_like(a)
@@ -410,6 +484,9 @@ def cancel(
             h = blend_response(
                 h, prior, coh, p, pp, mix_power, profile, profile_strength
             )
+            if side_guide:
+                gate = guide_mid(h, x, y, profile, side_guide * profile_strength)
+                guided += int(np.count_nonzero(gate[sub]))
         residual = x - y * h
         if aggressive:
             en = uf(abs(residual) ** 2, (3, 1, 3)).clip(0)
@@ -426,6 +503,12 @@ def cancel(
         for m, row in enumerate(v):
             k = (l + m) * hop
             o[k : k + N] += row.T
+    if diagnostics is not None:
+        diagnostics.update(
+            side_guide=side_guide,
+            side_guided_frames=guided,
+            side_coverage=round(guided / len(A), 5),
+        )
     m, s = o[N // 2 : N // 2 + len(a)].T
     out = np.stack([m - s, m + s], 1)
     if not np.isfinite(out).all():

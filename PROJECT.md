@@ -13,6 +13,7 @@ tags: [audio, dsp, gum, cli]
 ```sh
 instcancel mix.mp3 inst.mp3 --analyze --json
 instcancel mix.mp3 inst.mp3 -o phase.wav
+instcancel mix.mp3 inst.mp3 --side-guide 1 -o guided.wav --json
 instcancel mix.mp3 inst.mp3 --profile-strength 0 -o local-only.wav
 instcancel mix.mp3 inst.mp3 --max-offset-ms 50 --local-samples 4 --anchor-correlation 0.8 --analyze
 instcancel mix.mp3 inst.mp3 -o suppressed.wav --mode aggressive --json
@@ -45,6 +46,7 @@ instcancel --batch pairs.json --json > report.json
 | correlation / coverage | 按全局整数偏移对齐后，可信窗口绝对相关系数中位数、可信窗口占非静音分析窗口的比例 |
 | weak_seconds | 匹配不可靠的窗口中心秒数，优先试听这些位置 |
 | profile_strength / profile_used / profile_windows | 导出时的参考强度上限、是否建立了可用频响、参与频响估计的窗口数。仅分析时不计算 |
+| side_guide / side_guided_frames / side_coverage | 侧声道引导强度上限、引导权重大于零的短时帧数及其占比。只在导出时报告，极弱的影响也计数 |
 | level_change_db / peak_gain | 峰值保护前的整体 RMS 电平变化、写出时的线性增益。电平变化不能当作纯伴奏消除量 |
 
 ## 边界和处理方法
@@ -62,6 +64,14 @@ instcancel --batch pairs.json --json > report.json
 `--profile-strength` 控制参考频响的最大权重。默认 1 仍受上述置信度限制，0 关闭参考频响、保留相同的对齐流程。比较时使用同一段 WAV、相同模式和不同输出文件名。若声像或音色在段间变化，可比较 0、0.5 和 1。勿用整体电平降低量判断主唱损伤。
 
 见 [算法实现](src/instcancel/engine.py) 和 [绫乃七首的实验记录](../ayano/Vocal-Separation.md)。工具只覆盖预处理步骤。验证时六首同版歌曲自动检出的整数偏移与实验记录一致，TV 版原唱配完整版伴奏被拒绝，外部剪接并校正后可处理。
+
+## 可选的侧声道引导
+
+`--side-guide` 范围 0–1，默认 0。Gum 的 standard 保留原算法，guided 对应 standard 加 `--side-guide 1`，local 对应 standard 加 `--profile-strength 0`。这两个快捷选项只在交互菜单中使用。命令行可以将侧声道引导与 standard 或 aggressive 组合。引导依赖参考频响，显式将参考强度设为 0 时须同时关闭引导。找不到稳定频响时自动回退。
+
+适合主唱居中、伴奏有足够立体声信息、左右同步压低的歌曲。用侧声道与参考伴奏的短时投影估计衰减，再检查侧声道误差、中央声道泄漏以及中央声道中可匹配频段的衰减。仅在多帧证据支持联动时修正中央声道的伴奏估计。独立左右压缩、偏侧和声、立体声宽度变化都可能破坏假设。建议先用 standard，起音或换气处仍有伴奏起伏时再用 guided 对比。引导只估计相对衰减，无法复原真实压缩器参数。
+
+`uv run python tests/benchmark_side.py` 需要下方友蔵素材。用三组分轨各构造八种条件，比较默认值与引导强度 1。按中间 12 秒已知目标人声计算重建 SDR。人声电平驱动的联动衰减提高 3.86–6.53 dB，平滑联动提高 8.33–9.32 dB。固定增益、窄声场和仅改变侧声道的样本均未触发。其余条件包含人声偏侧、单侧延迟叠唱模拟和左右独立增益。测试是受控混音，无法据此推断发行版提升幅度。
 
 ## 本机回归样本
 
