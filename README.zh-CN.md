@@ -1,6 +1,6 @@
 # InstCancel
 
-[English](README.md) · [下载发行版](https://github.com/Axolyz/instcancel/releases) · [MIT](LICENSE)
+[English](README.md) · [下载发行版](https://github.com/Axolyz/instcancel/releases) · [PyPI](https://pypi.org/project/instcancel/) · [MIT](LICENSE)
 
 适用于已有原唱和对应伴奏的歌曲预处理。工具只调整伴奏，原曲决定帧数和采样率。先在终端运行 `instcancel`，依次选原唱、伴奏、模式、微移上限和输出路径。交互界面需要 Gum，命令行可单独使用。
 
@@ -32,7 +32,7 @@ Start-Process .\lead.review\index.html
 需要 Python 3.11+、FFmpeg 和 ffprobe。macOS 可用 `brew install ffmpeg gum` 安装音频工具和可选的交互菜单。已安装 uv 时执行以下命令。也可在项目目录的 Python 虚拟环境中运行 `python -m pip install .`。
 
 ```sh
-uv tool install https://github.com/Axolyz/instcancel/releases/download/v0.1.1/instcancel-0.1.1-py3-none-any.whl
+uv tool install instcancel
 instcancel --version
 instcancel mix.flac instrumental.flac -o residual.wav --review
 ```

@@ -1,6 +1,6 @@
 # InstCancel
 
-[中文使用说明](README.zh-CN.md) · [Releases](https://github.com/Axolyz/instcancel/releases) · [MIT](LICENSE)
+[中文使用说明](README.zh-CN.md) · [Releases](https://github.com/Axolyz/instcancel/releases) · [PyPI](https://pypi.org/project/instcancel/) · [MIT](LICENSE)
 
 Extract the difference between a full mix and its matching instrumental. InstCancel aligns the instrumental to a fraction of a sample, estimates how its level and tone changed in the mix, and subtracts it. It runs locally on the CPU without model downloads.
 
@@ -34,7 +34,7 @@ Run the EXE without arguments in a terminal to use Gum. The executable is unsign
 Install Python 3.11+ and put FFmpeg and ffprobe on your PATH. With [uv](https://docs.astral.sh/uv/), install the wheel in an isolated environment.
 
 ```sh
-uv tool install https://github.com/Axolyz/instcancel/releases/download/v0.1.1/instcancel-0.1.1-py3-none-any.whl
+uv tool install instcancel
 instcancel --version
 instcancel mix.flac instrumental.flac --analyze --json
 instcancel mix.flac instrumental.flac -o residual.wav --review
