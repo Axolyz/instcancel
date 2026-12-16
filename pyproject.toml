@@ -27,4 +27,4 @@ dev = [
 ]
 
 [tool.uv.build-backend]
-source-include = ["README.zh-CN.md", "experiment.toml", "tests/*.py", "tests/*.json", "uv.lock"]
+source-include = ["README.en.md", "experiment.toml", "tests/*.py", "tests/*.json", "uv.lock"]

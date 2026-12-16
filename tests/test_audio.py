@@ -1,4 +1,4 @@
-"""Optional local regression tests. See README.zh-CN.md for official sources."""
+"""Optional local regression tests. See README.md for official sources."""
 
 import json
 import unittest
