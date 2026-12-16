@@ -1,0 +1,42 @@
+[
+  {
+    "mix": "../local/tomozo/m94.mp3",
+    "instrumental": "../local/tomozo/m95.mp3",
+    "output": "../local/tomozo/akashic.wav"
+  },
+  {
+    "mix": "../local/tomozo/r4.mp3",
+    "instrumental": "../local/tomozo/r5.mp3",
+    "output": "../local/tomozo/you.wav"
+  },
+  {
+    "mix": "../local/tomozo/hm1.mp3",
+    "instrumental": "../local/tomozo/hm2.mp3",
+    "output": "../local/tomozo/lupinus.wav"
+  },
+  {
+    "mix": "../local/tomozo/r14.mp3",
+    "instrumental": "../local/tomozo/r15.mp3",
+    "output": "../local/tomozo/comet.wav"
+  },
+  {
+    "mix": "../local/tomozo/m39.mp3",
+    "instrumental": "../local/tomozo/m40.mp3",
+    "output": "../local/tomozo/page.wav"
+  },
+  {
+    "mix": "../local/tomozo/ut7.mp3",
+    "instrumental": "../local/tomozo/ut8.mp3",
+    "output": "../local/tomozo/answer.wav"
+  },
+  {
+    "mix": "../local/tomozo/flyme8.mp3",
+    "instrumental": "../local/tomozo/flyme9.mp3",
+    "output": "../local/tomozo/traveler.wav"
+  },
+  {
+    "mix": "../local/tomozo/flyme10.mp3",
+    "instrumental": "../local/tomozo/flyme11.mp3",
+    "output": "../local/tomozo/club.wav"
+  }
+]

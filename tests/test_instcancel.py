@@ -144,6 +144,37 @@ class Tests(unittest.TestCase):
         out, _ = cancel(a, self.x, self.rate, match)
         self.assertLess((out - lead).std(), 0.02)
 
+    def test_learned_response_preserves_center_lead(self):
+        # Independent centered signal overlapping both music and a gain change.
+        r = self.rate
+        mix = self.x.copy()
+        active = slice(2 * r, 4 * r)
+        lead = self.rng.normal(0, 0.14, (2 * r, 1)).astype("f")
+        mix[active] = 0.75 * self.x[active] + lead
+        m = align(mix, self.x, r)
+        errors = []
+        for strength in (0, 0.5, 1):
+            info = {}
+            out, gain = cancel(
+                mix, self.x, r, m, profile_strength=strength, diagnostics=info
+            )
+            self.assertEqual(info["profile_used"], bool(strength))
+            errors.append((out[active] / gain - lead).std())
+        self.assertLess(errors[2], errors[1])
+        self.assertLess(errors[1], errors[0])
+
+    def test_profile_fallback(self):
+        m = align(self.x, self.x, self.rate)
+        m.anchors = m.anchors[:2]
+        info = {}
+        out, _ = cancel(self.x, self.x, self.rate, m, diagnostics=info)
+        baseline, _ = cancel(self.x, self.x, self.rate, m, profile_strength=0)
+        self.assertFalse(info["profile_used"])
+        np.testing.assert_array_equal(out, baseline)
+        for strength in [-0.1, 1.01, float("nan")]:
+            with self.assertRaises(ValueError):
+                cancel(self.x, self.x, self.rate, m, profile_strength=strength)
+
     def test_reject(self):
         for b in [
             np.roll(self.x, 22500, axis=0),

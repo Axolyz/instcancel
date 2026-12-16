@@ -41,3 +41,28 @@ class AudioTests(unittest.TestCase):
                         error = abs(m.offset - m.delays - delay)
                         self.assertLess(np.median(error), 0.05)
                         self.assertLess(np.percentile(error, 95), 0.15)
+
+
+TOMOZO = json.loads((ROOT / "tomozo.json").read_text())
+
+
+@unittest.skipUnless(
+    all((ROOT / j[k]).is_file() for j in TOMOZO for k in ("mix", "instrumental")),
+    "local/tomozo/ 下未安装友蔵测试曲",
+)
+class TomozoTests(unittest.TestCase):
+    def test_official_pairs(self):
+        from instcancel.engine import Mismatch
+
+        for job in TOMOZO:
+            name = Path(job["output"]).stem
+            with self.subTest(track=name):
+                a, rate = decode(ROOT / job["mix"])
+                b, _ = decode(ROOT / job["instrumental"], rate)
+                if name in {"akashic", "comet", "lupinus", "answer"}:
+                    m = align(a, b, rate)
+                    self.assertGreater(m.coverage, 0.95)
+                    self.assertEqual(m.offset, 0)
+                else:
+                    with self.assertRaises(Mismatch):
+                        align(a, b, rate)

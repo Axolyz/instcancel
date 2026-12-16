@@ -13,6 +13,7 @@ tags: [audio, dsp, gum, cli]
 ```sh
 instcancel mix.mp3 inst.mp3 --analyze --json
 instcancel mix.mp3 inst.mp3 -o phase.wav
+instcancel mix.mp3 inst.mp3 --profile-strength 0 -o local-only.wav
 instcancel mix.mp3 inst.mp3 --max-offset-ms 50 --local-samples 4 --anchor-correlation 0.8 --analyze
 instcancel mix.mp3 inst.mp3 -o suppressed.wav --mode aggressive --json
 instcancel --batch pairs.json --json > report.json
@@ -43,6 +44,7 @@ instcancel --batch pairs.json --json > report.json
 | drift_samples | 平滑后的局部延迟修正最大值与最小值之差，单位为采样点 |
 | correlation / coverage | 按全局整数偏移对齐后，可信窗口绝对相关系数中位数、可信窗口占非静音分析窗口的比例 |
 | weak_seconds | 匹配不可靠的窗口中心秒数，优先试听这些位置 |
+| profile_strength / profile_used / profile_windows | 导出时的参考强度上限、是否建立了可用频响、参与频响估计的窗口数。仅分析时不计算 |
 | level_change_db / peak_gain | 峰值保护前的整体 RMS 电平变化、写出时的线性增益。电平变化不能当作纯伴奏消除量 |
 
 ## 边界和处理方法
@@ -53,7 +55,13 @@ instcancel --batch pairs.json --json > report.json
 2. 锁定基准后，每秒按跨帧频谱相干性加权，四倍过采样定位相关峰，再拟合分数采样延迟。`--local-samples` 限制相对全局基准的偏移，默认 ±4 个采样点，允许 1–20。竞争峰落在范围外时，该窗口不会带动时间轴。
 3. `--anchor-correlation` 默认 0.8，可设 0.5–1。通过相关与频谱检查的窗口常见于前奏、间奏和尾奏，无须手工标注。至少有三个这样的窗口且局部延迟稳定时，使用它们的加权中位数。检测到漂移或没有足够高相似窗口时，对可靠估计做中值平滑和插值。持续内部失配、强冲突或明显延迟突变会中止导出。建议先检查弱匹配时间点，再决定是否在上游修剪。
 
-按时频窗分别在中央和侧声道估算复增益，降低非共同信号的权重。见 [算法实现](src/instcancel/engine.py) 和 [绫乃七首的实验记录](../ayano/Vocal-Separation.md)。工具只覆盖预处理步骤。验证时六首同版歌曲自动检出的整数偏移与实验记录一致，TV 版原唱配完整版伴奏被拒绝，外部剪接并校正后可处理。
+4. 粗对齐投票不足四分之一时，要求至少九成窗口在同一偏移附近通过更严格的宽带频谱复核，且峰值中位数达到 0.2。局部冲突、极性和跳变保护继续生效。
+5. 在全曲高相似窗口中均匀选最多 48 个，按中央和侧声道分别估计复频响。有至少 6 个频谱相关性达到 0.95 的窗口时优先用这些窗口。每个频段至少要有 3 个一致性足够高的估计，再按离散度和有效覆盖率降权。无可靠参考时自动回退到原有局部算法。
+6. 在每个短时帧，从仍能可靠匹配的频段估计宽带增益，跟踪人声进入时伴奏电平的变化。对局部估计不确定的频段，用参考频响补充。共同信号弱、预期伴奏比混音响或参考片段本身不够相似时减少补偿。此方法不能还原母带压缩器的全部非线性处理。
+
+`--profile-strength` 控制参考频响的最大权重。默认 1 仍受上述置信度限制，0 关闭参考频响、保留相同的对齐流程。比较时使用同一段 WAV、相同模式和不同输出文件名。若声像或音色在段间变化，可比较 0、0.5 和 1。勿用整体电平降低量判断主唱损伤。
+
+见 [算法实现](src/instcancel/engine.py) 和 [绫乃七首的实验记录](../ayano/Vocal-Separation.md)。工具只覆盖预处理步骤。验证时六首同版歌曲自动检出的整数偏移与实验记录一致，TV 版原唱配完整版伴奏被拒绝，外部剪接并校正后可处理。
 
 ## 本机回归样本
 
@@ -68,6 +76,23 @@ instcancel --batch pairs.json --json > report.json
 `tests/test_audio.py` 在素材齐备时自动运行。另取后两首的 40–60 秒，人为将伴奏偏移 +441.34、−120.25 和 +0.48 个采样点，检查 25 和 500 ms 两档。按窗口计算相对注入量的绝对误差，包含原始版本差异。+441.34 的误差中位数分别约 0.0068 和 0.0013 个采样点。
 
 以上是时间轴匹配结果。两版均为有损编码，没有独立干声参考，无法用覆盖率判断人声保真度。
+
+### 友蔵保管庫与可重复的混音对照
+
+[友蔵保管庫](https://tomozo-music.net/) 的原始 MP3 放在 `local/tomozo/`，均为 44.1 kHz 双声道、320 kbps。下表按混音、伴奏、人声的顺序列出文件名，扩展名均为 .mp3。运行 `instcancel --batch tests/tomozo.json --analyze --json`，预期部分拒绝，退出码 3。这些是当前版本的行为记录，拒绝原因需要结合原音进一步判断。
+
+| 来源 | 文件 | 默认结果 |
+|---|---|---|
+| [アカシックレコード](https://tomozo-music.net/vocaioid/akashic-records/) | m94, m95, m96 | 通过，回退到局部算法 |
+| [君へ](https://tomozo-music.net/vocaioid/you/) | r4, r5, r6 | 162.5 秒附近冲突，伴奏含和声 |
+| [ルピナス](https://tomozo-music.net/collaboration/lupinu/) | hm1, hm2 | 通过，使用频响参考 |
+| [Comet](https://tomozo-music.net/vocaioid/a-page-gone-by/) | r14, r15 | 通过，回退到局部算法 |
+| [過ぎ去った１ページ](https://tomozo-music.net/vocaioid/a-page-gone-by/) | m39, m40 | 0.5 秒附近冲突 |
+| [君のすべてが正しい？](https://tomozo-music.net/collaboration/answer/) | ut7, ut8 | 通过，使用频响参考 |
+| [本の旅人 原版](https://tomozo-music.net/collaboration/tears/) | flyme8, flyme9 | 超过全局偏移上限 |
+| [本の旅人 Club Remix](https://tomozo-music.net/collaboration/tears/) | flyme10, flyme11 | 共同信号不足 |
+
+运行 `uv run python tests/benchmark.py` 可复现 12 组有真实人声参考的对照。人声版与正式混音时长不同，因此另取 3 组伴奏和独立人声，每组构造原增益、均衡与起伏、动态压低、分段增益 4 种情形。用中间 12 秒的已知人声做目标，消除输出峰值保护增益后计算 20 log10(RMS(目标) / RMS(目标 − 提取结果))。局部算法与频响参考的中位数分别为 19.05 和 27.68 dB。lead_projection 是输出在目标方向上的投影系数，接近 1 时整体增益接近原人声。该实验没有直接测得发行版的伴奏残留。
 
 ## 安装和开发
 

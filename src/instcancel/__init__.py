@@ -78,6 +78,12 @@ def parser():
         default=0.8,
         help="高相似窗口相关阈值，0.5–1，默认 0.8",
     )
+    p.add_argument(
+        "--profile-strength",
+        type=float,
+        default=1.0,
+        help="参考频响混合强度，0–1，默认 1。0 使用原局部算法",
+    )
     p.add_argument("--analyze", action="store_true", help="只分析，不写 WAV")
     p.add_argument(
         "--batch", type=Path, help="JSON 数组，每项包含 mix、instrumental、output"
@@ -166,7 +172,16 @@ def process(opt, paths):
                     flush=True,
                 )
 
-        out, gain = cancel(a, b, rate, match, opt.mode == "aggressive", progress)
+        out, gain = cancel(
+            a,
+            b,
+            rate,
+            match,
+            opt.mode == "aggressive",
+            progress,
+            profile_strength=opt.profile_strength,
+            diagnostics=info,
+        )
         dest.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".wav") as tmp:
             write(tmp, rate, out)
@@ -207,6 +222,8 @@ def emit(result, as_json):
                 if r["weak_seconds"]:
                     print("低置信窗口中心（秒）", *r["weak_seconds"])
                 if "output" in r:
+                    if r["profile_strength"] and not r["profile_used"]:
+                        print("高相似片段不足或频响不稳定，已用局部估计")
                     print(
                         f"整体电平变化 {r['level_change_db']:+.2f} dB · 已写入 {r['output']}"
                     )
@@ -228,6 +245,8 @@ def main():
             raise ValueError("局部微移范围为 1–20 个采样点")
         if not 0.5 <= opt.anchor_correlation <= 1:
             raise ValueError("高相似窗口相关阈值为 0.5–1")
+        if not 0 <= opt.profile_strength <= 1:
+            raise ValueError("频响参考强度范围为 0–1")
         results = [process(opt, pair) for pair in jobs(opt)]
         emit(results if opt.batch else results[0], opt.json)
         codes = {"ok": 0, "mismatch": 3, "error": 1}

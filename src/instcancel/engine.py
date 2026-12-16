@@ -169,7 +169,8 @@ def align(a, b, rate, max_ms=50, local_samples=4, anchor_correlation=0.8):
     near = abs(lag - offset) <= local_samples
     polarity = 1 if np.sum(np.sign(corr[near]) * weights[near]) >= 0 else -1
     votes = near & (corr * polarity > 0.22)
-    if votes.sum() < max(1 if length < 4 * rate else 3, len(ts) * 0.25):
+    minimum = 1 if length < 4 * rate else 3
+    if votes.sum() < minimum:
         raise Mismatch("共同信号不足，请检查伴奏版本和时间轴")
     fine = []
     aligned_corr = []
@@ -185,12 +186,18 @@ def align(a, b, rate, max_ms=50, local_samples=4, anchor_correlation=0.8):
         fine.append(fine_delay(x, y, local_samples))
     delta, score = np.array(fine).T
     good = (score >= 0.045) & (abs(delta) <= local_samples)
+    # A loud lead can hide the coarse peak. In that case require independent
+    # broadband confirmation at the same lag across almost the entire track.
+    if votes.mean() < 0.25 and (
+        (good & (score >= 0.09)).mean() < 0.90 or np.median(score) < 0.2
+    ):
+        raise Mismatch("共同信号不足，请检查伴奏版本和时间轴")
     conflict = (~good) & (abs(corr) > 0.55) & (~votes)
     if conflict.any():
         raise Mismatch(
             f"约 {ts[conflict][0]:.2f} 秒处局部偏移或极性不一致，请检查剪辑点"
         )
-    if good.sum() < max(1 if length < 4 * rate else 3, len(ts) * 0.65):
+    if good.sum() < max(minimum, len(ts) * 0.65):
         raise Mismatch("频谱一致性不足，请检查伴奏版本和时间轴")
     aligned_corr = np.asarray(aligned_corr)
     anchors = good & votes & (aligned_corr >= anchor_correlation) & (score >= 0.12)
@@ -234,7 +241,110 @@ def ms(x):
     return np.stack([x.mean(1), (x[:, 1] - x[:, 0]) * 0.5], 1)
 
 
-def cancel(a, b, F, match, aggressive=False, progress=None):
+def learn_response(spectra, anchors, rate, hop):
+    """Estimate a complex M/S transfer curve from up to 48 similar seconds."""
+    if len(anchors) < 3:
+        return None
+    chosen = np.linspace(0, len(anchors) - 1, min(len(anchors), 48), dtype=int)
+    estimates = []
+    similarity = []
+    for i in chosen:
+        center = anchors[i]
+        frames = np.rint((center + np.linspace(-0.43, 0.43, 11)) * rate / hop).astype(
+            int
+        )
+        x, y = spectra(frames)
+
+        def band(z):
+            return uf(z.mean(axis=0), (1, 21))
+
+        p = band(abs(y) ** 2)
+        q = band(abs(x) ** 2)
+        cross = band(x * y.conj())
+        similarity.append(float(cross.real.sum() / np.sqrt(p.sum() * q.sum() + 1e-12)))
+        h = cross / (p + 1e-8)
+        valid = (
+            (abs(cross) ** 2 > 0.72 * p * q)
+            & (p > 1e-5 * p.max() + 1e-7)
+            & (abs(h) < 2)
+            & (abs(h) > 0.25)
+        )
+        estimates.append(np.where(valid, h, 0))
+    stack = np.array(estimates)
+    # Prefer the cleanest windows if several are available. When even the
+    # strongest examples are contaminated, reduce the influence of the curve.
+    similarity = np.asarray(similarity)
+    clean = similarity >= 0.95
+    if clean.sum() >= 6:
+        stack = stack[clean]
+    reliability = float(np.clip((np.sort(similarity)[-3] - 0.80) / 0.16, 0, 1))
+    # Median only over coherent estimates. Require repeated support and
+    # agreement before allowing the learned filter to affect a band.
+    mask = stack == 0
+
+    def median(v):
+        return np.ma.median(np.ma.array(v, mask=mask), axis=0).filled(0)
+
+    curve = median(stack.real) + 1j * median(stack.imag)
+    scatter = median(abs(stack - curve)) / (abs(curve) + 1e-6)
+    support = (~mask).sum(0)
+    trust = (
+        np.clip((0.25 - scatter) / 0.2, 0, 1)
+        * np.minimum(1, support / (0.45 * len(stack)))
+        * (support >= 3)
+    )
+    trust *= reliability
+    if not np.any(trust):
+        return None
+    return curve.astype("F"), trust.astype("f"), len(stack)
+
+
+def blend_response(h, prior, coh, p, pp, mix_power, profile, strength):
+    curve, trust, _ = profile
+    # Follow broadband gain changes using only well-matched bins. Weight by
+    # amplitude, with a robust second pass so one loud instrument cannot dominate.
+    weights = np.sqrt(p) * trust * np.clip((coh - 0.6) / 0.3, 0, 1)
+
+    def fit(w):
+        dot = (prior * curve.conj()).real
+        return ((w * dot).sum((1, 2)) + 0.01) / (
+            (w * abs(curve) ** 2).sum((1, 2)) + 0.01
+        )
+
+    gain = fit(weights).clip(0.5, 1.5)
+    err = abs(prior - curve * gain[:, None, None])
+    gain = uf(fit(weights / (1 + 25 * err**2)).clip(0.5, 1.5), 7)
+    target = curve * gain[:, None, None]
+    # Local high-coherence estimates take priority. Avoid importing the
+    # reference into stretches with no evidence of a shared backing track.
+    agreement = (weights / (1 + 25 * abs(prior - target) ** 2)).sum((1, 2))
+    gate = np.clip(agreement / (np.sqrt(p).sum((1, 2)) + 1e-7) * 4, 0, 1)
+    # Reject a proposed backing track louder than the local mix, especially
+    # if an instrument is missing in this version.
+    level = np.clip(mix_power / (pp * abs(target) ** 2 + 1e-8), 0, 1)
+    blend = (
+        strength
+        * trust
+        * level
+        * gate[:, None, None]
+        * np.clip((0.985 - coh) / 0.55, 0, 1)
+    )
+    return h + blend * (target - h)
+
+
+def cancel(
+    a,
+    b,
+    F,
+    match,
+    aggressive=False,
+    progress=None,
+    *,
+    profile_strength=1.0,
+    diagnostics=None,
+):
+    if not 0 <= profile_strength <= 1:
+        raise ValueError("频响参考强度范围为 0–1")
     off = match.offset
     ts, ds = match.times, match.delays
     z = np.zeros_like(a)
@@ -251,15 +361,36 @@ def cancel(a, b, F, match, aggressive=False, progress=None):
         )[::hop]
 
     A, B = frames(ms(a)), frames(ms(z))
+
+    def spectra(ix):
+        if not isinstance(ix, slice):
+            ix = np.minimum(ix, len(A) - 1)
+        x, y = [rfft(q[ix] * w) for q in (A, B)]
+        time = (
+            (np.arange(ix.start, ix.start + len(x)) if isinstance(ix, slice) else ix)
+            * hop
+            / F
+        )
+        delay = np.interp(time, ts, ds)
+        y *= np.exp(-2j * np.pi * delay[:, None, None] * np.fft.rfftfreq(N))
+
+        return x, y
+
+    profile = (
+        learn_response(spectra, match.anchors, F, hop) if profile_strength else None
+    )
+    if diagnostics is not None:
+        diagnostics.update(
+            profile_strength=profile_strength,
+            profile_used=profile is not None,
+            profile_windows=profile[2] if profile is not None else 0,
+        )
     o = np.zeros((len(a) + 6144, 2), "f")
     for l in range(0, len(A), 256):
         ix = slice(max(0, l - 24), l + 280)
         j = l - ix.start
         sub = slice(j, j + 256)
-        x, y = [rfft(q[ix] * w) for q in (A, B)]
-        time = np.arange(ix.start, ix.start + len(x)) * hop / F
-        delay = np.interp(time, ts, ds)
-        y *= np.exp(-2j * np.pi * delay[:, None, None] * np.fft.rfftfreq(N))
+        x, y = spectra(ix)
 
         def smooth(q):
             return uf(q, (19, 1, 15))
@@ -268,12 +399,17 @@ def cancel(a, b, F, match, aggressive=False, progress=None):
         q = abs(x) ** 2
         cross = smooth(x * y.conj())
         pp = smooth(p) + 1e-8
-        coh = abs(cross) / np.sqrt(pp * (smooth(q) + 1e-8))
+        mix_power = smooth(q) + 1e-8
+        coh = abs(cross) / np.sqrt(pp * mix_power)
         prior = cross / pp
         wt = 1 / (p + 4 * abs(x - prior * y) ** 2 + 0.0002)
         robust = smooth(wt * x * y.conj()) / (smooth(wt * p) + 1e-8)
         h = 0.28 * prior + 0.72 * robust
         h *= np.minimum(1, 1.13 / (abs(h) + 1e-8)) * np.clip((coh - 0.1) / 0.32, 0, 1)
+        if profile is not None:
+            h = blend_response(
+                h, prior, coh, p, pp, mix_power, profile, profile_strength
+            )
         residual = x - y * h
         if aggressive:
             en = uf(abs(residual) ** 2, (3, 1, 3)).clip(0)
