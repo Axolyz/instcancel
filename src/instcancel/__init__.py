@@ -8,9 +8,9 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
-from contextlib import contextmanager
 
 
 def interactive():
