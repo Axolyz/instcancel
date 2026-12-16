@@ -75,29 +75,56 @@ class Match:
     correlation: float
     coverage: float
     weak: list
+    anchors: list
+    pooled: bool
 
 
-def fractional(x, y, rate):
-    # Cross-spectrum phase slope after the integer shift. Avoid wrapped high bins.
-    n = 4096
+def fine_delay(x, y, radius):
+    """Estimate lag of y using broadband phase agreement across short frames."""
+    n = 4096 if len(x) >= 3 * 4096 else 1024
+    if len(x) < 3 * n:
+        return 0.0, 0.0
+    win = np.hanning(n).astype("f")[None, :, None]
+
+    def spectrum(z):
+        return rfft(z[: len(z) // n * n].reshape(-1, n, 2) * win, axis=1)
+
+    X, Y = spectrum(x), spectrum(y)
+    power = np.sqrt((abs(X) ** 2).sum(0) * (abs(Y) ** 2).sum(0))
+    cross = (X * Y.conj()).sum(0) / (power + 1e-6 * power.mean() + 1e-10)
+    # Coherence weighting suppresses vocal-dominated bins and codec noise.
+    z = (cross * abs(cross) ** 2).sum(1)
     freq = np.fft.rfftfreq(n)
-    idx = (freq > min(0.12, 5500 / rate)) & (freq < 0.31)
-    win = np.hanning(n).astype("f")[:, None]
+    z[freq > 0.35] = 0
+    # Oversample before fitting the peak, including near half-sample delays.
+    factor = 4
+    peaks = irfft(z, n=n * factor) * factor
+    j = int(np.argmax(abs(peaks)))
+    j = j if j < len(peaks) // 2 else j - len(peaks)
+    # A stronger competing peak invalidates the window.
+    if abs(j) > radius * factor or peaks[j] <= 0:
+        return -j / factor, 0.0
+    left, center, right = map(float, (peaks[j - 1], peaks[j], peaks[j + 1]))
+    correction = 0.5 * (right - left) / (2 * center - left - right + 1e-12)
+    delay = -(j + correction) / factor
+    omega = 2 * np.pi * freq
+    rotated = z * np.exp(-1j * omega * delay)
+    curvature = np.dot(rotated.real, omega**2)
+    if curvature > 0:
+        delay += float(np.clip(np.dot(rotated.imag, omega) / curvature, -0.125, 0.125))
+    return delay, center
 
-    def spec(z):
-        return rfft(z[: len(z) // n * n].reshape(-1, n, 2) * win, axis=1)[:, idx]
 
-    h = (spec(x) * spec(y).conj()).sum(2)
-    weight = abs(h)
-    d = -(np.angle(h) * weight).sum(1) / (
-        2 * np.pi * (weight * freq[idx]).sum(1) + 1e-12
-    )
-    if np.std(d) < 0.23 and weight.mean() > 0.0001:
-        return float(np.clip(np.median(d), -0.55, 0.55))
-    return 0.0
+def weighted_median(values, weights):
+    order = np.argsort(values)
+    return values[order[np.searchsorted(np.cumsum(weights[order]), weights.sum() / 2)]]
 
 
-def align(a, b, rate, max_ms=500):
+def align(a, b, rate, max_ms=50, local_samples=4, anchor_correlation=0.8):
+    if not 0.5 <= anchor_correlation <= 1:
+        raise ValueError("高相似窗口相关阈值为 0.5–1")
+    if not isinstance(local_samples, int) or not 1 <= local_samples <= 20:
+        raise ValueError("局部微移范围为 1–20 个采样点")
     if not 0 <= max_ms <= 1000:
         raise ValueError("微移上限范围为 0–1000 ms")
     # Positive offset reads later samples of the instrumental.
@@ -124,30 +151,63 @@ def align(a, b, rate, max_ms=500):
         j = int(np.argmax(abs(c)))
         ref = y[j : j + window]
         r = float(c[j] / (np.linalg.norm(x) * np.linalg.norm(ref) + 1e-10))
-        d = fractional(x, ref * np.sign(r), rate) if abs(r) > 0.22 else 0
-        rows.append((k / rate + 0.5, j - radius - d, r))
+        rows.append((k / rate + 0.5, j - radius, r))
     if not rows:
         raise Mismatch("找不到有效声音")
     ts, lag, corr = np.array(rows).T
-    strong = abs(corr) > 0.22
-    if not strong.any():
+    # High similarity (often vocal-free) windows vote more strongly. Do not
+    # require a clean intro or silence in the vocal track.
+    weights = np.maximum(abs(corr) - 0.22, 0) ** 2
+    if not weights.any():
         raise Mismatch("共同信号不足，请检查伴奏版本和时间轴")
-    # Ignore edge windows whose centers fall outside the estimated overlap.
-    centers = ts * rate + np.median(lag[strong])
-    keep = (centers >= 0) & (centers < len(b))
-    ts, lag, corr, strong = (v[keep] for v in (ts, lag, corr, strong))
-    if strong.sum() < max(1 if length < 4 * rate else 3, len(ts) * 0.55):
-        raise Mismatch("共同信号不足，请检查伴奏版本和时间轴")
-    polarity = 1 if np.median(corr[strong]) > 0 else -1
-    offset = round(np.median(lag[strong]))
+    offset = int(weighted_median(lag, weights))
     if abs(offset) > limit:
         raise Mismatch(f"整体偏移超过 ±{max_ms} ms，请在上游平移")
-    good = (corr * polarity > 0.22) & (abs(lag - offset) <= rate * 0.00045)
-    if good.mean() < 0.65 or (strong & ~good).sum() > max(1, 0.035 * len(ts)):
-        raise Mismatch("局部偏移或极性不一致，请先检查剪辑点")
+    centers = ts * rate + offset
+    keep = (centers >= 0) & (centers < len(b))
+    ts, lag, corr, weights = (v[keep] for v in (ts, lag, corr, weights))
+    near = abs(lag - offset) <= local_samples
+    polarity = 1 if np.sum(np.sign(corr[near]) * weights[near]) >= 0 else -1
+    votes = near & (corr * polarity > 0.22)
+    if votes.sum() < max(1 if length < 4 * rate else 3, len(ts) * 0.25):
+        raise Mismatch("共同信号不足，请检查伴奏版本和时间轴")
+    fine = []
+    aligned_corr = []
+    for t in ts:
+        k = round((t - 0.5) * rate)
+        start = max(k, -offset)
+        end = min(k + window, len(b) - offset)
+        x = a[start:end]
+        y = b[start + offset : end + offset] * polarity
+        aligned_corr.append(
+            float(np.sum(x * y) / (np.linalg.norm(x) * np.linalg.norm(y) + 1e-10))
+        )
+        fine.append(fine_delay(x, y, local_samples))
+    delta, score = np.array(fine).T
+    good = (score >= 0.045) & (abs(delta) <= local_samples)
+    conflict = (~good) & (abs(corr) > 0.55) & (~votes)
+    if conflict.any():
+        raise Mismatch(
+            f"约 {ts[conflict][0]:.2f} 秒处局部偏移或极性不一致，请检查剪辑点"
+        )
+    if good.sum() < max(1 if length < 4 * rate else 3, len(ts) * 0.65):
+        raise Mismatch("频谱一致性不足，请检查伴奏版本和时间轴")
+    aligned_corr = np.asarray(aligned_corr)
+    anchors = good & votes & (aligned_corr >= anchor_correlation) & (score >= 0.12)
+    pooled = False
+    # Stable fractional offsets benefit from pooling high-similarity windows.
+    # Keep time-varying estimates when genuine drift is measurable.
     residual = median_filter(
-        offset - lag[good], size=min(5, 2 * ((good.sum() - 1) // 2) + 1), mode="nearest"
+        -delta[good], size=min(5, 2 * ((good.sum() - 1) // 2) + 1), mode="nearest"
     )
+    if anchors.sum() >= 3:
+        baseline = -weighted_median(delta[anchors], weights[anchors] * score[anchors])
+        if (
+            np.percentile(abs(residual - baseline), 95) < 0.08
+            and np.max(abs(residual - baseline)) < 0.2
+        ):
+            pooled = True
+            residual.fill(baseline)
     jumps = np.flatnonzero(abs(np.diff(residual)) > 1.5 + 0.55 * np.diff(ts[good]))
     if len(jumps):
         raise Mismatch(f"约 {ts[good][jumps[0] + 1]:.2f} 秒处延迟突变，请先处理时间轴")
@@ -162,9 +222,11 @@ def align(a, b, rate, max_ms=500):
         polarity,
         ts[good],
         residual,
-        float(np.median(abs(corr[good]))),
+        float(np.median(abs(aligned_corr[good]))),
         float(good.mean()),
         weak,
+        ts[anchors].tolist(),
+        pooled,
     )
 
 

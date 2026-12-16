@@ -17,7 +17,7 @@ class Tests(unittest.TestCase):
         self.x = self.rng.normal(0, 0.1, (self.rate * 6, 2)).astype("f")
 
     def test_shift_polarity_gain(self):
-        for k in [-730, 0, 2800]:
+        for k in [-730, 0, 2205]:
             y = np.roll(self.x * -1.2, k, axis=0)
             match = align(self.x, y, self.rate)
             self.assertEqual((match.offset, match.polarity), (k, -1))
@@ -38,12 +38,72 @@ class Tests(unittest.TestCase):
                     if abs(k) == self.rate:
                         match = align(x, y, self.rate, 1000)
                     elif k:
-                        match = align(x, y, self.rate)
+                        match = align(x, y, self.rate, 500)
                     else:
                         match = align(x, y, self.rate, 0)
                     self.assertEqual(match.offset, k)
         with self.assertRaises(Mismatch):
             align(self.x, np.roll(self.x, 10, axis=0), self.rate, 0)
+
+    def test_coarse_limit_and_options(self):
+        y = np.roll(self.x, 2646, axis=0)
+        with self.assertRaises(Mismatch):
+            align(self.x, y, self.rate)
+        self.assertEqual(align(self.x, y, self.rate, 60).offset, 2646)
+        for kw in (
+            {"local_samples": 0},
+            {"local_samples": 21},
+            {"anchor_correlation": 0.49},
+            {"anchor_correlation": float("nan")},
+        ):
+            with self.assertRaises(ValueError):
+                align(self.x, y, self.rate, **kw)
+
+    def test_vocal_gap_and_half_sample(self):
+        # The middle two seconds have a loud centered, unrelated lead.
+        r = self.rate
+        mix = self.x.copy()
+        t = np.arange(2 * r) / r
+        mix[2 * r : 4 * r] += (0.42 * np.sin(2 * np.pi * 340 * t))[:, None]
+        delay = 441.48
+        f = np.fft.rfftfreq(len(mix))
+        ref = np.fft.irfft(
+            np.fft.rfft(self.x, axis=0) * np.exp(-2j * np.pi * f[:, None] * delay),
+            axis=0,
+        ).astype("f")
+        for limit in [25, 500]:
+            m = align(mix, ref, r, limit, anchor_correlation=0.60)
+            self.assertEqual(m.anchors, [0.5, 1.5, 4.5, 5.5])
+            self.assertTrue(m.pooled)
+            self.assertLess(abs(m.offset - m.delays - delay).max(), 0.01)
+            out, _ = cancel(mix, ref, r, m)
+            self.assertLess((out - (mix - self.x))[r:-r].std(), 0.01)
+
+    def test_missing_reference_and_splice(self):
+        r = self.rate
+        ref = self.x.copy()
+        ref[2 * r : 3 * r] = 0
+        m = align(self.x, ref, r)
+        self.assertEqual(m.weak, [2.5])
+        ref[2 * r : 3 * r] = self.x[2 * r - 20 : 3 * r - 20]
+        with self.assertRaises(Mismatch):
+            align(self.x, ref, r)
+        ref[2 * r : 3 * r] = -self.x[2 * r : 3 * r]
+        with self.assertRaises(Mismatch):
+            align(self.x, ref, r)
+
+    def test_no_anchors_and_real_drift(self):
+        r = self.rate
+        ref = self.x.copy()
+        for i, shift in enumerate([-2, -1, 0, 0, 1, 2]):
+            ref[i * r : (i + 1) * r] = np.roll(
+                self.x[i * r : (i + 1) * r], shift, axis=0
+            )
+        mix = self.x + self.rng.normal(0, 0.10, self.x.shape).astype("f")
+        m = align(mix, ref, r)
+        self.assertFalse(m.pooled)
+        self.assertFalse(m.anchors)
+        np.testing.assert_allclose(m.offset - m.delays, [-2, -1, 0, 0, 1, 2], atol=0.05)
 
     def test_invalid_limits(self):
         for limit in (-1, 1000.1, float("nan")):

@@ -32,7 +32,7 @@ def interactive():
         "aggressive · 加强频谱抑制",
         "analyze · 仅检查对齐",
     ).split()[0]
-    limit = pick("input", "--prompt", "最大微移 (0–1000 ms) › ", "--value", "500")
+    limit = pick("input", "--prompt", "最大微移 (0–1000 ms) › ", "--value", "50")
     args = [str(mix), inst, "--max-offset-ms", limit]
     if mode == "analyze":
         return args + ["--analyze"]
@@ -63,8 +63,20 @@ def parser():
     p.add_argument(
         "--max-offset-ms",
         type=float,
-        default=500,
-        help="允许的微移，0–1000 ms，默认 500 ms",
+        default=50,
+        help="允许的微移，0–1000 ms，默认 50 ms",
+    )
+    p.add_argument(
+        "--local-samples",
+        type=int,
+        default=4,
+        help="局部精对齐半径，1–20 个采样点，默认 4",
+    )
+    p.add_argument(
+        "--anchor-correlation",
+        type=float,
+        default=0.8,
+        help="高相似窗口相关阈值，0.5–1，默认 0.8",
     )
     p.add_argument("--analyze", action="store_true", help="只分析，不写 WAV")
     p.add_argument(
@@ -124,7 +136,9 @@ def process(opt, paths):
                 raise FileExistsError(f"输出已存在 {dest}")
         a, rate = decode(mix)
         b, _ = decode(inst, rate)
-        match = align(a, b, rate, opt.max_offset_ms)
+        match = align(
+            a, b, rate, opt.max_offset_ms, opt.local_samples, opt.anchor_correlation
+        )
         info.update(
             status="ok",
             sample_rate=rate,
@@ -136,6 +150,9 @@ def process(opt, paths):
             correlation=round(match.correlation, 4),
             coverage=round(match.coverage, 4),
             weak_seconds=match.weak,
+            anchor_seconds=match.anchors,
+            pooled_offset=match.pooled,
+            fine_offset_samples=round(float(match.offset - np.median(match.delays)), 6),
         )
         if opt.analyze:
             return info
@@ -185,7 +202,7 @@ def emit(result, as_json):
                 print(r.get("mix", ""), r["error"], file=sys.stderr)
             else:
                 print(
-                    f"{r['mix']}   偏移 {r['offset_ms']:+.3f} ms   极性 {r['polarity']:+d}   漂移 {r['drift_samples']:.2f} 帧   相关 {r['correlation']:.2f}   覆盖 {r['coverage']:.0%}"
+                    f"{r['mix']}   偏移 {r['offset_ms']:+.3f} ms   极性 {r['polarity']:+d}   漂移 {r['drift_samples']:.2f} 帧   相关 {r['correlation']:.2f}   覆盖 {r['coverage']:.0%}   高相似窗口 {len(r['anchor_seconds'])}"
                 )
                 if r["weak_seconds"]:
                     print("低置信窗口中心（秒）", *r["weak_seconds"])
@@ -207,6 +224,10 @@ def main():
         opt = p.parse_args(args)
         if not 0 <= opt.max_offset_ms <= 1000:
             raise ValueError("微移上限范围为 0–1000 ms")
+        if not 1 <= opt.local_samples <= 20:
+            raise ValueError("局部微移范围为 1–20 个采样点")
+        if not 0.5 <= opt.anchor_correlation <= 1:
+            raise ValueError("高相似窗口相关阈值为 0.5–1")
         results = [process(opt, pair) for pair in jobs(opt)]
         emit(results if opt.batch else results[0], opt.json)
         codes = {"ok": 0, "mismatch": 3, "error": 1}
